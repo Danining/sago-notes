@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle warm paper page -->
+    <path
+        android:fillColor="#FAF8F5"
+        android:pathData="M31,26 h36 a5,5 0 0 1 5,5 v46 a5,5 0 0 1 -5,5 h-36 a5,5 0 0 1 -5,-5 v-46 a5,5 0 0 1 5,-5 z" />
+    <!-- Spine accent -->
+    <path
+        android:fillColor="#C85A17"
+        android:pathData="M31,26 h6 v56 h-6 a5,5 0 0 1 -5,-5 v-46 a5,5 0 0 1 5,-5 z" />
+    <!-- Ruled lines -->
+    <path
+        android:strokeColor="#CBD5E1"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M43,41 h21 M43,51 h17 M43,61 h21 M43,71 h12" />
+    <!-- Diagonal Stylus Pen -->
+    <path
+        android:fillColor="#1E4E8C"
+        android:pathData="M78,34 L84,40 L63,61 L55,63 L57,55 Z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M75,37 L81,43 L84,40 L78,34 Z" />
+</vector>

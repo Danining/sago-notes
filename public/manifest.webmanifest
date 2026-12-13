@@ -1,0 +1,27 @@
+{
+  "name": "Sago Notes — 올인원 지식·필기 통합 노트",
+  "short_name": "Sago Notes",
+  "description": "텍스트 블록, 수식, 각주, PDF 필기 주석, 벡터 손글씨, 암호 잠금, 양방향 지식 그래프, .sago 패키지를 통합한 100% 로컬 전용 노트 앱",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#1E4E8C",
+  "orientation": "any",
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": {
+      "title": "shared_title",
+      "text": "shared_text",
+      "url": "shared_url"
+    }
+  },
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

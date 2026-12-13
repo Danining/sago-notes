@@ -1,0 +1,316 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #faf8f5;
+  --bg-sidebar: #f3f0ea;
+  --bg-surface: #ffffff;
+  --bg-elevated: #fdfcfa;
+  --bg-hover: #eae5dc;
+  --bg-active: #e3ecf7;
+  --text-primary: #1c1b18;
+  --text-secondary: #5c5850;
+  --text-muted: #8b8579;
+  --border-subtle: #e5e0d6;
+  --border-strong: #d2cbc0;
+  --accent-primary: #1e4e8c;
+  --accent-primary-hover: #173d70;
+  --accent-soft: rgba(30, 78, 140, 0.11);
+  --accent-study: #c85a17;
+  --accent-study-soft: rgba(200, 90, 23, 0.14);
+  --paper-line: rgba(30, 78, 140, 0.1);
+  --paper-dot: rgba(92, 88, 80, 0.24);
+  --shadow-float: 0 10px 30px -6px rgba(28, 27, 24, 0.14), 0 2px 8px -2px rgba(28, 27, 24, 0.08);
+  --font-sans: 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  --font-serif: 'Noto Serif KR', Georgia, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark {
+  --bg-canvas: #141413;
+  --bg-sidebar: #1b1a18;
+  --bg-surface: #21201d;
+  --bg-elevated: #282623;
+  --bg-hover: #2d2b27;
+  --bg-active: rgba(91, 155, 248, 0.16);
+  --text-primary: #edeae4;
+  --text-secondary: #b5afa3;
+  --text-muted: #827c71;
+  --border-subtle: #2e2c28;
+  --border-strong: #423f39;
+  --accent-primary: #5b9bf8;
+  --accent-primary-hover: #7eb2ff;
+  --accent-soft: rgba(91, 155, 248, 0.16);
+  --accent-study: #e8924f;
+  --accent-study-soft: rgba(232, 146, 79, 0.18);
+  --paper-line: rgba(237, 234, 228, 0.08);
+  --paper-dot: rgba(237, 234, 228, 0.2);
+  --shadow-float: 0 12px 34px -6px rgba(0, 0, 0, 0.55), 0 2px 10px -2px rgba(0, 0, 0, 0.4);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Safe area padding for Capacitor / Android / iOS */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+/* Paper template backgrounds for dedicated canvas / note pages */
+.paper-blank {
+  background-color: var(--bg-canvas);
+}
+
+.paper-lined {
+  background-color: var(--bg-canvas);
+  background-image: linear-gradient(to bottom, transparent 31px, var(--paper-line) 31px, var(--paper-line) 32px);
+  background-size: 100% 32px;
+}
+
+.paper-grid {
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(to right, var(--paper-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--paper-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.paper-dot {
+  background-color: var(--bg-canvas);
+  background-image: radial-gradient(var(--paper-dot) 1.25px, transparent 1.25px);
+  background-size: 24px 24px;
+}
+
+/* Editable block placeholder */
+[contenteditable='true']:empty::before {
+  content: attr(data-placeholder);
+  color: var(--text-muted);
+  pointer-events: none;
+  opacity: 0.72;
+}
+
+/* GoodNotes Cloze Memorization Tape */
+.sago-cloze {
+  display: inline-block;
+  position: relative;
+  border-radius: 5px;
+  padding: 0 5px;
+  margin: 0 1px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  border-bottom: 2px solid var(--accent-study);
+}
+
+.sago-cloze[data-revealed='false'] {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--accent-study),
+    var(--accent-study) 6px,
+    color-mix(in srgb, var(--accent-study) 82%, #ffffff) 6px,
+    color-mix(in srgb, var(--accent-study) 82%, #ffffff) 12px
+  );
+  color: transparent !important;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+
+.sago-cloze[data-revealed='false'] * {
+  color: transparent !important;
+  background-color: transparent !important;
+}
+
+.sago-cloze[data-revealed='true'] {
+  background-color: var(--accent-study-soft);
+  color: var(--text-primary);
+}
+
+/* Obsidian-style bidirectional Wiki-link */
+.sago-wikilink {
+  display: inline;
+  color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.sago-wikilink:hover {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+}
+
+/* Inline code inside rich text */
+.sago-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background-color: var(--bg-hover);
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+}
+
+/* Academic Footnote superscript reference */
+.sago-footnote-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72em;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  border-radius: 9999px;
+  padding: 2px 5px;
+  margin: 0 2px;
+  vertical-align: super;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.sago-footnote-ref:hover {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+/* Inline KaTeX formula pill */
+.sago-inline-math {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 6px;
+  background-color: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sago-inline-math:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+}
+
+.sago-inline-math .katex {
+  font-size: 1em;
+}
+
+@keyframes sagoHighlightPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(30, 78, 140, 0.45);
+    background-color: var(--accent-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(30, 78, 140, 0);
+  }
+}
+
+.sago-pulse-target {
+  animation: sagoHighlightPulse 1.1s ease-out;
+}
+
+/* Subtle animations */
+@keyframes sagoFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sago-pop {
+  animation: sagoFadeUp 0.16s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes pulseBar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-wave-bar {
+  animation: pulseBar 0.8s ease-in-out infinite;
+}
+
+/* Print-ready layout for studying, archiving, and OS Print-to-PDF */
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  aside,
+  header,
+  nav,
+  .sago-no-print,
+  [role='dialog'] {
+    display: none !important;
+  }
+
+  main {
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  main > div {
+    overflow: visible !important;
+    height: auto !important;
+    padding-bottom: 0 !important;
+  }
+
+  [id^='block-'] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
