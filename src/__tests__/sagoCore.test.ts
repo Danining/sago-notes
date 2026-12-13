@@ -25,6 +25,7 @@ import {
   stripHashtagFromBlocks,
   stripTriggerFromHtml,
 } from '../utils/markdownParser';
+import { ObjectUrlPool } from '../utils/objectUrlPool';
 import { buildAnnotatedPdfBlob } from '../utils/pdfExporter';
 import { recognizeShape } from '../utils/shapeRecognizer';
 import {
@@ -445,3 +446,51 @@ describe('hangulSearch, RDP stroke compression, studyTemplates, and store bug fi
   });
 });
 
+
+describe('ObjectUrlPool — safe LRU eviction for Blob Object URLs', () => {
+  it('caps cache size, evicts oldest inactive URLs first, and never revokes protected notes', () => {
+    const revoked: string[] = [];
+    const pool = new ObjectUrlPool(3, (u) => revoked.push(u));
+
+    pool.register('active', 'a1', 'blob:a1', ['active']);
+    pool.register('active', 'a2', 'blob:a2', ['active']);
+    pool.register('old', 'o1', 'blob:o1', ['active']);
+    pool.register('old', 'o2', 'blob:o2', ['active']);
+
+    // Over cap (4 > 3): oldest *inactive* entry (o1) is evicted, active a1/a2 untouched
+    expect(pool.size).toBe(3);
+    expect(revoked).toEqual(['blob:o1']);
+    expect(pool.get('a1')).toBe('blob:a1');
+    expect(pool.get('a2')).toBe('blob:a2');
+    expect(pool.get('o1')).toBeNull();
+
+    // If every entry belongs to protected (visible) notes, it temporarily exceeds the cap rather than break images
+    const pool2 = new ObjectUrlPool(2, (u) => revoked.push(u));
+    pool2.register('active', 'x1', 'blob:x1', ['active', 'split']);
+    pool2.register('split', 'x2', 'blob:x2', ['active', 'split']);
+    pool2.register('active', 'x3', 'blob:x3', ['active', 'split']);
+    expect(pool2.size).toBe(3);
+    expect(revoked).not.toContain('blob:x1');
+  });
+
+  it('refreshes recency on get() and cleans per-note URLs on revokeForNote()', () => {
+    const revoked: string[] = [];
+    const pool = new ObjectUrlPool(2, (u) => revoked.push(u));
+    pool.register('n1', 'k1', 'blob:k1', []);
+    pool.register('n2', 'k2', 'blob:k2', []);
+    pool.get('k1'); // k1 becomes most recently used
+    pool.register('n3', 'k3', 'blob:k3', ['n3']);
+    expect(revoked).toEqual(['blob:k2']);
+    expect(pool.get('k1')).toBe('blob:k1');
+
+    pool.revokeForNote('n1');
+    expect(revoked).toContain('blob:k1');
+    expect(pool.get('k1')).toBeNull();
+
+    // Re-registering the same asset with a new URL revokes the stale URL exactly once
+    pool.register('n3', 'k3', 'blob:k3-new', ['n3']);
+    expect(revoked.filter((u) => u === 'blob:k3')).toHaveLength(1);
+    pool.revoke('k3');
+    expect(pool.size).toBe(0);
+  });
+});

@@ -76,6 +76,7 @@ import {
   createInitialProgress,
   type ReviewRating,
 } from '../utils/spacedRepetition';
+import { ObjectUrlPool } from '../utils/objectUrlPool';
 import {
   createTemplateBlocks,
   getStudyTemplateMeta,
@@ -90,6 +91,7 @@ import { db, getSetting, setSetting } from './db';
 
 const TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_CACHED_OBJECT_URLS = 80;
 const REVIEW_SCHEDULES_KEY = 'reviewSchedules';
 const PEN_PRESETS_KEY = 'penPresets';
 const STUDY_STATS_KEY = 'studyStats';
@@ -107,8 +109,7 @@ function escapeRegExpLiteral(str: string): string {
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const objectUrlCache = new Map<string, string>();
-const noteAssetUrlIds = new Map<string, Set<string>>();
+const objectUrlPool = new ObjectUrlPool(MAX_CACHED_OBJECT_URLS);
 /** Volatile RAM-only passwords for currently unlocked AES-GCM notes (never persisted!) */
 const unlockedPasswords = new Map<string, string>();
 const lastDocHistoryAt = new Map<string, number>();
@@ -120,40 +121,21 @@ let shareIntentUnsubscribe: (() => void) | null = null;
 let fileOpenUnsubscribe: (() => void) | null = null;
 let backButtonUnsubscribe: (() => void) | null = null;
 
-function registerObjectUrl(noteId: string, assetId: string, url: string): void {
-  const prev = objectUrlCache.get(assetId);
-  if (prev && prev !== url) {
-    URL.revokeObjectURL(prev);
-  }
-  objectUrlCache.set(assetId, url);
-  let set = noteAssetUrlIds.get(noteId);
-  if (!set) {
-    set = new Set<string>();
-    noteAssetUrlIds.set(noteId, set);
-  }
-  set.add(assetId);
+function registerObjectUrl(
+  noteId: string,
+  assetId: string,
+  url: string,
+  protectedNoteIds?: Iterable<string>
+): void {
+  objectUrlPool.register(noteId, assetId, url, protectedNoteIds);
 }
 
 function revokeObjectUrl(assetId: string): void {
-  const existing = objectUrlCache.get(assetId);
-  if (existing) {
-    URL.revokeObjectURL(existing);
-    objectUrlCache.delete(assetId);
-  }
-  for (const idSet of noteAssetUrlIds.values()) {
-    idSet.delete(assetId);
-  }
+  objectUrlPool.revoke(assetId);
 }
 
 function revokeCachedObjectUrlsForNote(noteId: string): void {
-  const ids = noteAssetUrlIds.get(noteId);
-  if (!ids) return;
-  for (const assetId of ids) {
-    const url = objectUrlCache.get(assetId);
-    if (url) URL.revokeObjectURL(url);
-    objectUrlCache.delete(assetId);
-  }
-  noteAssetUrlIds.delete(noteId);
+  objectUrlPool.revokeForNote(noteId);
 }
 
 async function persistNoteToDisk(note: Note): Promise<void> {
@@ -2386,14 +2368,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       isEncrypted: Boolean(ramPassword),
     };
     await db.assets.put(asset).catch(() => undefined);
-    // Keep plaintext object URL in volatile RAM cache (revoked on relock / delete)
+    // Keep plaintext object URL in volatile RAM LRU pool (never evicts active or split note assets)
+    const { activeNoteId, splitNoteId } = get();
+    const protectedNoteIds = [noteId, activeNoteId, splitNoteId].filter(Boolean) as string[];
     const url = URL.createObjectURL(blob);
-    registerObjectUrl(noteId, id, url);
+    registerObjectUrl(noteId, id, url, protectedNoteIds);
     return asset;
   },
 
   getAssetUrl: async (assetId) => {
-    const cached = objectUrlCache.get(assetId);
+    const cached = objectUrlPool.get(assetId);
     if (cached) return cached;
     try {
       const asset = await db.assets.get(assetId);
@@ -2404,8 +2388,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (!ramPassword) return null;
         playableBlob = await decryptBinaryBlob(asset.blob, asset.mimeType, ramPassword);
       }
+      const { activeNoteId, splitNoteId } = get();
+      const protectedNoteIds = [asset.noteId, activeNoteId, splitNoteId].filter(Boolean) as string[];
       const url = URL.createObjectURL(playableBlob);
-      registerObjectUrl(asset.noteId, assetId, url);
+      registerObjectUrl(asset.noteId, assetId, url, protectedNoteIds);
       return url;
     } catch {
       return null;

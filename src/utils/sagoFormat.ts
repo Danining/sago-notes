@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 import {
   isNativeCapacitor,
   shareUriOnNative,
@@ -131,6 +131,7 @@ export async function clearSavedExportFolder(): Promise<void> {
  * Format remains 100% compatible with the Sago archive specification.
  */
 export async function exportNoteToSagoBlob(note: Note): Promise<{ blob: Blob; fileName: string }> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
 
   const referencedIds = new Set<string>();
@@ -567,6 +568,7 @@ export async function importSagoFile(
   file: File,
   targetFolderId: string | null = null
 ): Promise<{ note: Note; restoredAssetCount: number }> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(file);
 
   const docEntry = zip.file('document.json');

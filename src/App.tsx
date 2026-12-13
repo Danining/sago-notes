@@ -1,23 +1,38 @@
 import { Globe, Network, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import { ExportSagoModal } from './components/ExportSagoModal';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { GoogleResearchPanel } from './components/GoogleResearchPanel';
 import { GraphView } from './components/GraphView';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { NoteLockModal } from './components/NoteLockModal';
 import { NoteWorkspace } from './components/NoteWorkspace';
 import { PomodoroStatsModal } from './components/PomodoroStatsModal';
-import { ReviewHubModal } from './components/ReviewHubModal';
 import { RightPanel } from './components/RightPanel';
 import { SearchModal } from './components/SearchModal';
-import { SettingsModal } from './components/SettingsModal';
-import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { SplitNotePane } from './components/SplitNotePane';
-import { VersionHistoryModal } from './components/VersionHistoryModal';
 import { useDeviceMode } from './hooks/useDeviceMode';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useAppStore } from './store/useAppStore';
+
+// Lazy-load closed-at-startup modals to slim down initial JS bundle (Workbox precaches every chunk for 100% offline use).
+// SearchModal (instant Ctrl+K) and PomodoroStatsModal (background countdown ticker) intentionally remain eager.
+const ExportSagoModal = lazy(() =>
+  import('./components/ExportSagoModal').then((m) => ({ default: m.ExportSagoModal }))
+);
+const NoteLockModal = lazy(() =>
+  import('./components/NoteLockModal').then((m) => ({ default: m.NoteLockModal }))
+);
+const ReviewHubModal = lazy(() =>
+  import('./components/ReviewHubModal').then((m) => ({ default: m.ReviewHubModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const VersionHistoryModal = lazy(() =>
+  import('./components/VersionHistoryModal').then((m) => ({ default: m.VersionHistoryModal }))
+);
 
 export function App() {
   const initialized = useAppStore((s) => s.initialized);
@@ -31,6 +46,12 @@ export function App() {
   const mobileExploreView = useAppStore((s) => s.mobileExploreView);
   const tabletRightDrawerOpen = useAppStore((s) => s.tabletRightDrawerOpen);
   const graphModalOpen = useAppStore((s) => s.graphModalOpen);
+  const settingsModalOpen = useAppStore((s) => s.settingsModalOpen);
+  const exportModalOpen = useAppStore((s) => s.exportModalOpen);
+  const historyModalOpen = useAppStore((s) => s.historyModalOpen);
+  const lockModalOpen = useAppStore((s) => s.lockModalOpen);
+  const reviewModalOpen = useAppStore((s) => s.reviewModalOpen);
+  const shortcutsModalOpen = useAppStore((s) => s.shortcutsModalOpen);
   const toasts = useAppStore((s) => s.toasts);
 
   const setLeftSidebarOpen = useAppStore((s) => s.setLeftSidebarOpen);
@@ -71,6 +92,19 @@ export function App() {
       );
     }
   }, [device.lastPointerType, updatePenConfig]);
+
+  // Close fullscreen Knowledge Graph modal cleanly on Escape (unless SearchModal is layered above it)
+  useEffect(() => {
+    if (!graphModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !useAppStore.getState().searchModalOpen) {
+        e.preventDefault();
+        setGraphModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [graphModalOpen, setGraphModalOpen]);
 
   const activeNote = useMemo(
     () => notes.find((n) => n.id === activeNoteId) || null,
@@ -270,15 +304,17 @@ export function App() {
         </div>
       )}
 
-      {/* Global Modals */}
+      {/* Global Modals (Search & background Pomodoro stay eager; on-demand modals load lazily) */}
       <SearchModal />
-      <SettingsModal />
-      <ExportSagoModal />
-      <VersionHistoryModal />
-      <NoteLockModal />
-      <ReviewHubModal />
       <PomodoroStatsModal />
-      <ShortcutsModal />
+      <Suspense fallback={null}>
+        {settingsModalOpen && <SettingsModal />}
+        {exportModalOpen && <ExportSagoModal />}
+        {historyModalOpen && <VersionHistoryModal />}
+        {lockModalOpen && <NoteLockModal />}
+        {reviewModalOpen && <ReviewHubModal />}
+        {shortcutsModalOpen && <ShortcutsModal />}
+      </Suspense>
 
       {/* Toast Notifications (with optional 1-click Undo / Action button) */}
       {toasts.length > 0 && (

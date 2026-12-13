@@ -19,7 +19,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { openExternalUrl } from '../services/nativeBridge';
 import { useAppStore } from '../store/useAppStore';
 import type { BlockType, CalloutTone, NoteBlock } from '../types/note';
@@ -29,10 +29,14 @@ import { detectMarkdownShortcut, escapeHtml } from '../utils/markdownParser';
 import { saveNamedBlobDirect } from '../utils/sagoFormat';
 import { AudioBlock } from './AudioBlock';
 import { MathBlock } from './MathBlock';
-import { PdfAnnotatorBlock } from './PdfAnnotatorBlock';
 import { QuizBlock } from './QuizBlock';
 import { SketchBlock } from './SketchBlock';
 import { TableBlock } from './TableBlock';
+
+// Lazy-load PdfAnnotatorBlock (+ pdfjs-dist) so notes without PDFs stay ultra-fast on startup
+const PdfAnnotatorBlock = lazy(() =>
+  import('./PdfAnnotatorBlock').then((m) => ({ default: m.PdfAnnotatorBlock }))
+);
 
 interface BlockItemProps {
   noteId: string;
@@ -45,10 +49,10 @@ interface BlockItemProps {
   isDragging?: boolean;
   dropIndicator?: 'before' | 'after' | null;
   onFocusHandled: () => void;
-  onUpdate: (patch: Partial<NoteBlock>) => void;
-  onInsertBelow: (type?: BlockType, content?: string) => void;
-  onDelete: () => void;
-  onMove: (direction: 'up' | 'down') => void;
+  onUpdate: (blockId: string, patch: Partial<NoteBlock>) => void;
+  onInsertBelow: (afterIndex: number, type?: BlockType, content?: string) => void;
+  onDelete: (index: number) => void;
+  onMove: (index: number, direction: 'up' | 'down') => void;
   onDragStartBlock?: (index: number) => void;
   onDragOverBlock?: (index: number, position: 'before' | 'after') => void;
   onDropOnBlock?: (targetIndex: number, position: 'before' | 'after') => void;
@@ -60,7 +64,7 @@ interface BlockItemProps {
   onNavigateWikiLink: (title: string) => void;
   onJumpToFootnote: (footnoteId: string) => void;
   onEditInlineMath: (blockId: string, targetSpan: HTMLElement, currentLatex: string) => void;
-  onFocusSibling: (direction: 'prev' | 'next') => void;
+  onFocusSibling: (index: number, direction: 'prev' | 'next') => void;
   onSelectionChange: () => void;
   registerEditableRef: (blockId: string, el: HTMLDivElement | null) => void;
 }
@@ -105,7 +109,7 @@ function placeCaretAtEnd(el: HTMLElement): void {
   sel?.addRange(range);
 }
 
-export function BlockItem({
+export const BlockItem = memo(function BlockItem({
   noteId,
   block,
   index,
@@ -139,6 +143,13 @@ export function BlockItem({
   const getAssetUrl = useAppStore((s) => s.getAssetUrl);
   const getAssetBlob = useAppStore((s) => s.getAssetBlob);
   const pushToast = useAppStore((s) => s.pushToast);
+
+  const emitUpdate = useCallback(
+    (patch: Partial<NoteBlock>) => {
+      onUpdate(block.id, patch);
+    },
+    [onUpdate, block.id]
+  );
 
   const editableRef = useRef<HTMLDivElement | null>(null);
   const toggleBodyRef = useRef<HTMLDivElement | null>(null);
@@ -227,14 +238,14 @@ export function BlockItem({
         if (mdTrigger.type === 'divider') {
           el.innerHTML = '';
           lastCommittedHtmlRef.current = '';
-          onUpdate({ type: 'divider', content: '' });
-          onInsertBelow('paragraph', '');
+          emitUpdate({ type: 'divider', content: '' });
+          onInsertBelow(index, 'paragraph', '');
           return;
         }
         const safeRemainder = escapeHtml(mdTrigger.remainingText);
         el.innerHTML = safeRemainder;
         lastCommittedHtmlRef.current = safeRemainder;
-        onUpdate({ type: mdTrigger.type, content: safeRemainder });
+        emitUpdate({ type: mdTrigger.type, content: safeRemainder });
         placeCaretAtEnd(el);
         return;
       }
@@ -242,7 +253,7 @@ export function BlockItem({
 
     const html = el.innerHTML;
     lastCommittedHtmlRef.current = html;
-    onUpdate({ content: html });
+    emitUpdate({ content: html });
 
     // 2. Detect [[WikiLink]] trigger before caret
     const beforeCaret = getTextBeforeCaret(el).replace(/\u00A0/g, ' ');
@@ -278,14 +289,14 @@ export function BlockItem({
           block.type === 'todo' ||
           block.type === 'quote')
       ) {
-        onUpdate({ type: 'paragraph', content: '' });
+        emitUpdate({ type: 'paragraph', content: '' });
         return;
       }
       const nextType: BlockType =
         block.type === 'bulletList' || block.type === 'numberedList' || block.type === 'todo'
           ? block.type
           : 'paragraph';
-      onInsertBelow(nextType, '');
+      onInsertBelow(index, nextType, '');
       return;
     }
 
@@ -296,9 +307,9 @@ export function BlockItem({
       if (plain === '' && !hasChip) {
         e.preventDefault();
         if (block.type !== 'paragraph') {
-          onUpdate({ type: 'paragraph', content: '' });
+          emitUpdate({ type: 'paragraph', content: '' });
         } else if (totalBlocks > 1) {
-          onDelete();
+          onDelete(index);
         }
       }
       return;
@@ -308,14 +319,14 @@ export function BlockItem({
       const before = getTextBeforeCaret(el);
       if (before.length === 0) {
         e.preventDefault();
-        onFocusSibling('prev');
+        onFocusSibling(index, 'prev');
       }
     } else if (e.key === 'ArrowDown') {
       const before = getTextBeforeCaret(el);
       const total = (el.textContent || '').length;
       if (before.length >= total) {
         e.preventDefault();
-        onFocusSibling('next');
+        onFocusSibling(index, 'next');
       }
     }
   };
@@ -333,7 +344,7 @@ export function BlockItem({
       if (editableRef.current) {
         const html = editableRef.current.innerHTML;
         lastCommittedHtmlRef.current = html;
-        onUpdate({ content: html });
+        emitUpdate({ content: html });
       }
       return;
     }
@@ -369,7 +380,7 @@ export function BlockItem({
 
   const handleImageUpload = async (file: File) => {
     const asset = await saveNoteAsset(noteId, file, file.name, file.type || 'image/png');
-    onUpdate({
+    emitUpdate({
       assetId: asset.id,
       fileName: file.name,
       fileSize: file.size,
@@ -381,7 +392,7 @@ export function BlockItem({
 
   const handleGeneralFileUpload = async (file: File) => {
     const asset = await saveNoteAsset(noteId, file, file.name, file.type || 'application/octet-stream');
-    onUpdate({
+    emitUpdate({
       assetId: asset.id,
       fileName: file.name,
       fileSize: file.size,
@@ -488,13 +499,24 @@ export function BlockItem({
         );
 
       case 'math':
-        return <MathBlock block={block} onChange={onUpdate} />;
+        return <MathBlock block={block} onChange={emitUpdate} />;
 
       case 'pdf':
-        return <PdfAnnotatorBlock noteId={noteId} block={block} onChange={onUpdate} />;
+        return (
+          <Suspense
+            fallback={
+              <div className="my-2 flex items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-8 text-xs text-[var(--text-muted)]">
+                <div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent-primary)]" />
+                <span>PDF 필기 엔진을 불러오는 중...</span>
+              </div>
+            }
+          >
+            <PdfAnnotatorBlock noteId={noteId} block={block} onChange={emitUpdate} />
+          </Suspense>
+        );
 
       case 'sketch':
-        return <SketchBlock block={block} onChange={onUpdate} />;
+        return <SketchBlock block={block} onChange={emitUpdate} />;
 
       case 'bulletList':
         return (
@@ -519,7 +541,7 @@ export function BlockItem({
           <div className="flex items-start gap-2.5 pl-0.5">
             <button
               type="button"
-              onClick={() => onUpdate({ checked: !block.checked })}
+              onClick={() => emitUpdate({ checked: !block.checked })}
               aria-label="체크박스 토글"
               className={`mt-[5px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border transition-colors ${
                 block.checked
@@ -551,7 +573,7 @@ export function BlockItem({
                 const nextEmoji = CALLOUT_EMOJIS[(idx + 1) % CALLOUT_EMOJIS.length];
                 const tones: CalloutTone[] = ['info', 'tip', 'warn', 'study'];
                 const nextTone = tones[(tones.indexOf(tone) + 1) % tones.length];
-                onUpdate({ calloutEmoji: nextEmoji, calloutTone: nextTone });
+                emitUpdate({ calloutEmoji: nextEmoji, calloutTone: nextTone });
               }}
               title="아이콘·강조 색상 변경"
               className="mt-0.5 text-lg leading-none hover:scale-110 transition-transform select-none"
@@ -569,7 +591,7 @@ export function BlockItem({
             <div className="flex items-start gap-2">
               <button
                 type="button"
-                onClick={() => onUpdate({ isOpen: !block.isOpen })}
+                onClick={() => emitUpdate({ isOpen: !block.isOpen })}
                 className="mt-1 rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               >
                 {block.isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
@@ -583,7 +605,7 @@ export function BlockItem({
                   contentEditable
                   suppressContentEditableWarning
                   data-placeholder="접혀 있을 세부 내용을 입력하세요..."
-                  onInput={(e) => onUpdate({ toggleBody: e.currentTarget.innerHTML })}
+                  onInput={(e) => emitUpdate({ toggleBody: e.currentTarget.innerHTML })}
                   className="min-h-[1.5rem] text-sm leading-6 text-[var(--text-secondary)] outline-none"
                 />
               </div>
@@ -597,7 +619,7 @@ export function BlockItem({
             <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-xs">
               <select
                 value={block.language || 'typescript'}
-                onChange={(e) => onUpdate({ language: e.target.value })}
+                onChange={(e) => emitUpdate({ language: e.target.value })}
                 className="bg-transparent text-xs text-[#B8B3A7] outline-none cursor-pointer"
               >
                 <option value="typescript" className="bg-[#1A1A18]">TypeScript</option>
@@ -623,7 +645,7 @@ export function BlockItem({
             </div>
             <textarea
               value={block.content || ''}
-              onChange={(e) => onUpdate({ content: e.target.value })}
+              onChange={(e) => emitUpdate({ content: e.target.value })}
               rows={Math.max(3, (block.content || '').split('\n').length)}
               spellCheck={false}
               placeholder="// 코드를 입력하세요..."
@@ -634,13 +656,13 @@ export function BlockItem({
         );
 
       case 'table':
-        return <TableBlock block={block} onChange={onUpdate} />;
+        return <TableBlock block={block} onChange={emitUpdate} />;
 
       case 'audio':
-        return <AudioBlock noteId={noteId} block={block} onChange={onUpdate} />;
+        return <AudioBlock noteId={noteId} block={block} onChange={emitUpdate} />;
 
       case 'quiz':
-        return <QuizBlock block={block} onChange={onUpdate} />;
+        return <QuizBlock block={block} onChange={emitUpdate} />;
 
       case 'clozeBlock': {
         const revealed = Boolean(block.clozeRevealed);
@@ -650,13 +672,13 @@ export function BlockItem({
               <input
                 type="text"
                 value={block.clozeTitle || ''}
-                onChange={(e) => onUpdate({ clozeTitle: e.target.value })}
+                onChange={(e) => emitUpdate({ clozeTitle: e.target.value })}
                 placeholder="암기 영역 제목..."
                 className="bg-transparent text-xs font-semibold text-[var(--accent-study)] outline-none flex-1"
               />
               <button
                 type="button"
-                onClick={() => onUpdate({ clozeRevealed: !revealed })}
+                onClick={() => emitUpdate({ clozeRevealed: !revealed })}
                 className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 py-1 text-xs font-medium text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
               >
                 {revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -665,14 +687,14 @@ export function BlockItem({
             </div>
             <div
               onClick={() => {
-                if (!revealed) onUpdate({ clozeRevealed: true });
+                if (!revealed) emitUpdate({ clozeRevealed: true });
               }}
               className={`relative p-3.5 transition-all ${!revealed ? 'cursor-pointer' : ''}`}
             >
               <textarea
                 rows={2}
                 value={block.content || ''}
-                onChange={(e) => onUpdate({ content: e.target.value })}
+                onChange={(e) => emitUpdate({ content: e.target.value })}
                 placeholder="가려둘 핵심 암기 내용을 입력하세요..."
                 className={`w-full resize-none bg-transparent text-sm leading-6 outline-none transition-all ${
                   revealed ? 'text-[var(--text-primary)]' : 'blur-md select-none pointer-events-none opacity-40'
@@ -718,7 +740,7 @@ export function BlockItem({
                   <input
                     type="text"
                     value={block.caption || ''}
-                    onChange={(e) => onUpdate({ caption: e.target.value })}
+                    onChange={(e) => emitUpdate({ caption: e.target.value })}
                     placeholder="이미지 설명(캡션) 입력..."
                     className="min-w-0 flex-1 bg-transparent text-[var(--text-secondary)] outline-none"
                   />
@@ -729,7 +751,7 @@ export function BlockItem({
                       min={30}
                       max={100}
                       value={block.imageWidth || 100}
-                      onChange={(e) => onUpdate({ imageWidth: Number(e.target.value) })}
+                      onChange={(e) => emitUpdate({ imageWidth: Number(e.target.value) })}
                       className="w-20 accent-[var(--accent-primary)]"
                     />
                     <button
@@ -836,7 +858,7 @@ export function BlockItem({
             <span>{block.timestampValue || formatDateTimeStamp()}</span>
             <button
               type="button"
-              onClick={() => onUpdate({ timestampValue: formatDateTimeStamp() })}
+              onClick={() => emitUpdate({ timestampValue: formatDateTimeStamp() })}
               title="현재 시각으로 갱신"
               className="rounded p-0.5 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
@@ -856,14 +878,14 @@ export function BlockItem({
                 <input
                   type="text"
                   value={block.bookmarkTitle || ''}
-                  onChange={(e) => onUpdate({ bookmarkTitle: e.target.value })}
+                  onChange={(e) => emitUpdate({ bookmarkTitle: e.target.value })}
                   placeholder="웹 북마크 제목..."
                   className="w-full bg-transparent text-sm font-semibold text-[var(--text-primary)] outline-none"
                 />
                 <input
                   type="text"
                   value={block.bookmarkDescription || ''}
-                  onChange={(e) => onUpdate({ bookmarkDescription: e.target.value })}
+                  onChange={(e) => emitUpdate({ bookmarkDescription: e.target.value })}
                   placeholder="간단한 메모 또는 요약..."
                   className="w-full bg-transparent text-xs text-[var(--text-secondary)] outline-none"
                 />
@@ -871,7 +893,7 @@ export function BlockItem({
                   <input
                     type="url"
                     value={block.bookmarkUrl || ''}
-                    onChange={(e) => onUpdate({ bookmarkUrl: e.target.value })}
+                    onChange={(e) => emitUpdate({ bookmarkUrl: e.target.value })}
                     placeholder="https://example.com"
                     className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-[var(--accent-primary)] outline-none"
                   />
@@ -929,7 +951,7 @@ export function BlockItem({
       <div className="hidden sm:flex w-13 shrink-0 items-center justify-end gap-0.5 pt-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity select-none">
         <button
           type="button"
-          onClick={() => onInsertBelow('paragraph', '')}
+          onClick={() => onInsertBelow(index, 'paragraph', '')}
           title="아래에 새 블록 추가"
           className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
@@ -953,7 +975,7 @@ export function BlockItem({
           {index > 0 && (
             <button
               type="button"
-              onClick={() => onMove('up')}
+              onClick={() => onMove(index, 'up')}
               title="위로 이동"
               className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -963,7 +985,7 @@ export function BlockItem({
           {index < totalBlocks - 1 && (
             <button
               type="button"
-              onClick={() => onMove('down')}
+              onClick={() => onMove(index, 'down')}
               title="아래로 이동"
               className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
@@ -980,7 +1002,7 @@ export function BlockItem({
       {totalBlocks > 1 && (
         <button
           type="button"
-          onClick={onDelete}
+          onClick={() => onDelete(index)}
           title="블록 삭제"
           className="absolute right-0.5 top-1 rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-red-500/10 hover:text-red-500 transition-all"
         >
@@ -989,4 +1011,4 @@ export function BlockItem({
       )}
     </div>
   );
-}
+});

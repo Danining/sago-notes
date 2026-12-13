@@ -7,7 +7,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 import {
   collectStudyReviewCards,
@@ -43,6 +43,21 @@ export function ReviewHubModal() {
     () => allCards.filter((c) => c.progress.nextReviewAt <= sessionStart),
     [allCards, sessionStart]
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setRevealedCardId(null);
+        setPracticeAll(false);
+        setPracticeIndex(0);
+        setReviewModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, setReviewModalOpen]);
 
   if (!open) return null;
 

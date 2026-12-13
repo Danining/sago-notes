@@ -1,5 +1,5 @@
 import { KeyRound, Lock, LockOpen, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAppStore } from '../store/useAppStore';
 
 export function NoteLockModal() {
@@ -19,6 +19,22 @@ export function NoteLockModal() {
   const [hint, setHint] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        setPassword('');
+        setConfirmPassword('');
+        setHint('');
+        setError(null);
+        setLockModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, open, setLockModalOpen]);
 
   if (!open) return null;
 

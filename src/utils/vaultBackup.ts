@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { db, getSetting, setSetting } from '../store/db';
 import type { AssetManifestEntry, Folder, Note, NoteAsset, NoteSnapshot } from '../types/note';
 import { saveNamedBlobToAppFolder, saveNamedBlobWithPathPicker, type ExportSaveResult } from './sagoFormat';
@@ -30,6 +29,7 @@ export async function createVaultBackupBlob(): Promise<{
   fileName: string;
   stats: { notes: number; folders: number; assets: number; snapshots: number };
 }> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const [folders, notes, assets, snapshots, researchHistory] = await Promise.all([
     db.folders.toArray(),
@@ -114,6 +114,7 @@ export async function restoreFullVaultBackup(
   file: File,
   mode: 'merge' | 'replace'
 ): Promise<{ notesRestored: number; foldersRestored: number; assetsRestored: number; snapshotsRestored: number }> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(file);
   const vaultEntry = zip.file('vault.json');
   if (!vaultEntry) {

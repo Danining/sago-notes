@@ -1,5 +1,5 @@
 import { Check, Sigma, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { renderKatexHtml } from '../utils/markdownParser';
 import { QUICK_MATH_SYMBOLS } from '../utils/mathSymbols';
 
@@ -12,6 +12,17 @@ interface InlineMathModalProps {
 export function InlineMathModal({ initialLatex = '', onConfirm, onClose }: InlineMathModalProps) {
   const [latex, setLatex] = useState(initialLatex || 'x^2 + y^2 = r^2');
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const rendered = useMemo(() => renderKatexHtml(latex, false), [latex]);
 

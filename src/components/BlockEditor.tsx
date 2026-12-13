@@ -91,6 +91,9 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
   const editableRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const footnoteInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const editorWrapperRef = useRef<HTMLDivElement | null>(null);
+  const draggedIdxRef = useRef<number | null>(null);
+
+  const noteId = note.id;
 
   // Combine store-wide DOM sync version (tag/footnote/study mutations) + local slash/wikilink syncs
   const effectiveSyncToken = localSyncToken + editorSyncVersion * 1000;
@@ -116,52 +119,62 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
     else editableRefs.current.delete(blockId);
   }, []);
 
+  // All block mutation handlers read latest note blocks from store directly so callbacks stay
+  // 100% referentially stable (zero stale closures with React.memo(BlockItem)).
   const updateBlock = useCallback(
     (blockId: string, patch: Partial<NoteBlock>) => {
-      const next = note.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
-      updateNoteBlocks(note.id, next);
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote) return;
+      const next = latestNote.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b));
+      updateNoteBlocks(noteId, next);
     },
-    [note.blocks, note.id, updateNoteBlocks]
+    [noteId, updateNoteBlocks]
   );
 
   const insertBlockAt = useCallback(
     (afterIndex: number, type: BlockType = 'paragraph', content = '') => {
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote) return;
       const newBlock = createEmptyBlock(type, content);
-      const next = [...note.blocks];
+      const next = [...latestNote.blocks];
       next.splice(afterIndex + 1, 0, newBlock);
-      updateNoteBlocks(note.id, next, true);
+      updateNoteBlocks(noteId, next, true);
       setFocusedBlockId(newBlock.id);
     },
-    [note.blocks, note.id, updateNoteBlocks]
+    [noteId, updateNoteBlocks]
   );
 
   const deleteBlockAt = useCallback(
     (index: number) => {
-      if (note.blocks.length <= 1) return;
-      const prev = note.blocks[Math.max(0, index - 1)];
-      const next = note.blocks.filter((_, idx) => idx !== index);
-      updateNoteBlocks(note.id, next, true);
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote || latestNote.blocks.length <= 1) return;
+      const prev = latestNote.blocks[Math.max(0, index - 1)];
+      const next = latestNote.blocks.filter((_, idx) => idx !== index);
+      updateNoteBlocks(noteId, next, true);
       if (prev) setFocusedBlockId(prev.id);
     },
-    [note.blocks, note.id, updateNoteBlocks]
+    [noteId, updateNoteBlocks]
   );
 
   const moveBlock = useCallback(
     (index: number, direction: 'up' | 'down') => {
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote) return;
       const targetIndex = direction === 'up' ? index - 1 : index + 1;
-      if (targetIndex < 0 || targetIndex >= note.blocks.length) return;
-      const next = [...note.blocks];
+      if (targetIndex < 0 || targetIndex >= latestNote.blocks.length) return;
+      const next = [...latestNote.blocks];
       const [moved] = next.splice(index, 1);
       next.splice(targetIndex, 0, moved);
-      updateNoteBlocks(note.id, next, true);
+      updateNoteBlocks(noteId, next, true);
     },
-    [note.blocks, note.id, updateNoteBlocks]
+    [noteId, updateNoteBlocks]
   );
 
   const reorderBlock = useCallback(
     (fromIndex: number, targetIndex: number, position: 'before' | 'after') => {
-      if (fromIndex < 0 || fromIndex >= note.blocks.length) return;
-      const next = [...note.blocks];
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote || fromIndex < 0 || fromIndex >= latestNote.blocks.length) return;
+      const next = [...latestNote.blocks];
       const [moved] = next.splice(fromIndex, 1);
       let insertAt = position === 'after' ? targetIndex + 1 : targetIndex;
       if (fromIndex < insertAt) {
@@ -169,20 +182,99 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
       }
       if (insertAt === fromIndex) return;
       next.splice(Math.max(0, Math.min(next.length, insertAt)), 0, moved);
-      updateNoteBlocks(note.id, next, true);
+      updateNoteBlocks(noteId, next, true);
       setLocalSyncToken((t) => t + 1);
     },
-    [note.blocks, note.id, updateNoteBlocks]
+    [noteId, updateNoteBlocks]
+  );
+
+  const handleFocusHandled = useCallback(() => setFocusedBlockId(null), []);
+
+  const handleDragStartBlock = useCallback((fromIdx: number) => {
+    draggedIdxRef.current = fromIdx;
+    setDraggedIdx(fromIdx);
+    setDropTarget(null);
+  }, []);
+
+  const handleDragOverBlock = useCallback((overIdx: number, position: 'before' | 'after') => {
+    const currentDragged = draggedIdxRef.current;
+    if (currentDragged === null || currentDragged === overIdx) {
+      setDropTarget(null);
+      return;
+    }
+    setDropTarget((prev) =>
+      prev?.index === overIdx && prev.position === position ? prev : { index: overIdx, position }
+    );
+  }, []);
+
+  const handleDropOnBlock = useCallback(
+    (targetIdx: number, position: 'before' | 'after') => {
+      const currentDragged = draggedIdxRef.current;
+      if (currentDragged !== null && currentDragged !== targetIdx) {
+        reorderBlock(currentDragged, targetIdx, position);
+      }
+      draggedIdxRef.current = null;
+      setDraggedIdx(null);
+      setDropTarget(null);
+    },
+    [reorderBlock]
+  );
+
+  const handleDragEndBlock = useCallback(() => {
+    draggedIdxRef.current = null;
+    setDraggedIdx(null);
+    setDropTarget(null);
+  }, []);
+
+  const handleOpenSlash = useCallback((blockId: string, query: string, rect: DOMRect) => {
+    setSlashState({ blockId, query, rect });
+  }, []);
+
+  const handleCloseSlash = useCallback(() => setSlashState(null), []);
+
+  const handleOpenWikiLink = useCallback((blockId: string, query: string, rect: DOMRect) => {
+    setWikiState({ blockId, query, rect });
+  }, []);
+
+  const handleCloseWikiLink = useCallback(() => setWikiState(null), []);
+
+  const handleNavigateWikiLink = useCallback(
+    (title: string) => {
+      openOrCreateNoteByTitle(title).catch(() => undefined);
+    },
+    [openOrCreateNoteByTitle]
+  );
+
+  const handleEditInlineMath = useCallback(
+    (blockId: string, targetSpan: HTMLElement, currentLatex: string) => {
+      inlineMathTargetSpanRef.current = targetSpan;
+      setInlineMathState({ blockId, initialLatex: currentLatex });
+    },
+    []
+  );
+
+  const handleFocusSibling = useCallback(
+    (index: number, dir: 'prev' | 'next') => {
+      const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+      if (!latestNote) return;
+      const targetIdx = dir === 'prev' ? index - 1 : index + 1;
+      if (targetIdx >= 0 && targetIdx < latestNote.blocks.length) {
+        setFocusedBlockId(latestNote.blocks[targetIdx].id);
+      }
+    },
+    [noteId]
   );
 
   // Expose quick insert API for Mobile Quick Toolbar
   useEffect(() => {
     onQuickActionReady?.({
       insertBlock: (type: BlockType) => {
-        insertBlockAt(note.blocks.length - 1, type);
+        const latestNote = useAppStore.getState().notes.find((n) => n.id === noteId);
+        const lastIdx = latestNote ? latestNote.blocks.length - 1 : 0;
+        insertBlockAt(lastIdx, type);
       },
     });
-  }, [insertBlockAt, note.blocks.length, onQuickActionReady]);
+  }, [insertBlockAt, noteId, onQuickActionReady]);
 
   const pulseElement = (el: HTMLElement | null) => {
     if (!el) return;
@@ -620,53 +712,23 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
             isFocusedTarget={focusedBlockId === block.id}
             isDragging={draggedIdx === idx}
             dropIndicator={dropTarget?.index === idx ? dropTarget.position : null}
-            onFocusHandled={() => setFocusedBlockId(null)}
-            onUpdate={(patch) => updateBlock(block.id, patch)}
-            onInsertBelow={(type, content) => insertBlockAt(idx, type, content)}
-            onDelete={() => deleteBlockAt(idx)}
-            onMove={(dir) => moveBlock(idx, dir)}
-            onDragStartBlock={(fromIdx) => {
-              setDraggedIdx(fromIdx);
-              setDropTarget(null);
-            }}
-            onDragOverBlock={(overIdx, position) => {
-              if (draggedIdx === null || draggedIdx === overIdx) {
-                setDropTarget(null);
-                return;
-              }
-              setDropTarget((prev) =>
-                prev?.index === overIdx && prev.position === position ? prev : { index: overIdx, position }
-              );
-            }}
-            onDropOnBlock={(targetIdx, position) => {
-              if (draggedIdx !== null && draggedIdx !== targetIdx) {
-                reorderBlock(draggedIdx, targetIdx, position);
-              }
-              setDraggedIdx(null);
-              setDropTarget(null);
-            }}
-            onDragEndBlock={() => {
-              setDraggedIdx(null);
-              setDropTarget(null);
-            }}
-            onOpenSlash={(blockId, query, rect) => setSlashState({ blockId, query, rect })}
-            onCloseSlash={() => setSlashState(null)}
-            onOpenWikiLink={(blockId, query, rect) => setWikiState({ blockId, query, rect })}
-            onCloseWikiLink={() => setWikiState(null)}
-            onNavigateWikiLink={(title) => {
-              openOrCreateNoteByTitle(title).catch(() => undefined);
-            }}
+            onFocusHandled={handleFocusHandled}
+            onUpdate={updateBlock}
+            onInsertBelow={insertBlockAt}
+            onDelete={deleteBlockAt}
+            onMove={moveBlock}
+            onDragStartBlock={handleDragStartBlock}
+            onDragOverBlock={handleDragOverBlock}
+            onDropOnBlock={handleDropOnBlock}
+            onDragEndBlock={handleDragEndBlock}
+            onOpenSlash={handleOpenSlash}
+            onCloseSlash={handleCloseSlash}
+            onOpenWikiLink={handleOpenWikiLink}
+            onCloseWikiLink={handleCloseWikiLink}
+            onNavigateWikiLink={handleNavigateWikiLink}
             onJumpToFootnote={jumpToFootnote}
-            onEditInlineMath={(blockId, targetSpan, currentLatex) => {
-              inlineMathTargetSpanRef.current = targetSpan;
-              setInlineMathState({ blockId, initialLatex: currentLatex });
-            }}
-            onFocusSibling={(dir) => {
-              const targetIdx = dir === 'prev' ? idx - 1 : idx + 1;
-              if (targetIdx >= 0 && targetIdx < note.blocks.length) {
-                setFocusedBlockId(note.blocks[targetIdx].id);
-              }
-            }}
+            onEditInlineMath={handleEditInlineMath}
+            onFocusSibling={handleFocusSibling}
             onSelectionChange={checkSelectionToolbar}
             registerEditableRef={registerEditableRef}
           />

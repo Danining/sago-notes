@@ -72,6 +72,18 @@ export function SettingsModal() {
     };
   }, [open, refreshPermissions]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !vaultBusy) {
+        e.preventDefault();
+        setSettingsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, setSettingsModalOpen, vaultBusy]);
+
   if (!open) return null;
 
   const totalStrokes = notes.reduce((acc, n) => acc + (n.strokes?.length || 0), 0);

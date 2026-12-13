@@ -48,6 +48,18 @@ export function ExportSagoModal() {
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyMode) {
+        e.preventDefault();
+        setExportModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busyMode, open, setExportModalOpen]);
+
   if (!open || !activeNote) return null;
 
   const handlePathExport = async () => {

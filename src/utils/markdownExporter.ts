@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { Folder, Note, NoteBlock } from '../types/note';
 import { htmlToPlainText } from './markdownParser';
 
@@ -158,6 +157,7 @@ export async function createMarkdownVaultZip(
   folders: Folder[],
   unlockedNoteIds: Record<string, boolean>
 ): Promise<{ blob: Blob; fileName: string; exportedCount: number; skippedLockedCount: number }> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const folderMap = new Map(folders.map((f) => [f.id, f]));
   const usedPaths = new Set<string>();

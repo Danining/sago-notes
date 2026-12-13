@@ -49,6 +49,18 @@ export function VersionHistoryModal() {
     };
   }, [activeNote, listNoteSnapshots, open, refreshTick]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busyId) {
+        e.preventDefault();
+        setHistoryModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busyId, open, setHistoryModalOpen]);
+
   if (!open || !activeNote) return null;
 
   const isLockedHidden = Boolean(activeNote.isLocked && !unlockedNoteIds[activeNote.id]);

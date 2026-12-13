@@ -1,4 +1,3 @@
-import { PDFDocument, rgb } from 'pdf-lib';
 import type { VectorStroke } from '../types/canvas';
 
 function hexToRgbTuple(hex: string): [number, number, number] {
@@ -28,6 +27,7 @@ export async function buildAnnotatedPdfBlob(
   originalPdfBytes: ArrayBuffer,
   pageStrokes: Record<number, VectorStroke[]>
 ): Promise<Blob> {
+  const { PDFDocument, rgb } = await import('pdf-lib');
   const pdfDoc = await PDFDocument.load(originalPdfBytes, { ignoreEncryption: true });
   const pages = pdfDoc.getPages();
 
