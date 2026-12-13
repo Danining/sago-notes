@@ -80,13 +80,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Android SDK (API 36)
-        uses: android-actions/setup-android@v3
-
       - name: Install Android Platform 36 & Build Tools
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          SDKMGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          echo "Using sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: Install dependencies & sync Capacitor Android
         run: |
