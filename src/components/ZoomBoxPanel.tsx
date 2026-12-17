@@ -50,9 +50,20 @@ export function ZoomBoxPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const activeStrokeRef = useRef<VectorStroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   const [autoAdvance, setAutoAdvance] = useState(true);
   const [boxWidth, setBoxWidth] = useState(560);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -83,7 +94,7 @@ export function ZoomBoxPanel({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, boxWidth < 768 ? 1.5 : 2);
     if (canvas.width !== Math.floor(boxWidth * dpr) || canvas.height !== Math.floor(BOX_DISPLAY_H * dpr)) {
       canvas.width = Math.floor(boxWidth * dpr);
       canvas.height = Math.floor(BOX_DISPLAY_H * dpr);
@@ -137,6 +148,14 @@ export function ZoomBoxPanel({
     ctx.restore();
   }, [autoAdvance, boxWidth, note.strokes, targetRect.x, targetRect.y, theme]);
 
+  const scheduleRedraw = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      redraw();
+    });
+  }, [redraw]);
+
   useEffect(() => {
     redraw();
   }, [redraw]);
@@ -152,8 +171,11 @@ export function ZoomBoxPanel({
     onChangeTarget({ ...targetRect, x: 48, y: Math.round(nextY) });
   };
 
-  const toPagePoint = (e: React.PointerEvent<HTMLCanvasElement>): StrokePoint => {
-    const rect = canvasRef.current!.getBoundingClientRect();
+  const toPagePoint = (
+    e: PointerEvent | React.PointerEvent<HTMLCanvasElement>,
+    cachedRect?: DOMRect | null
+  ): StrokePoint => {
+    const rect = cachedRect ?? canvasRef.current!.getBoundingClientRect();
     const lx = e.clientX - rect.left;
     const ly = e.clientY - rect.top;
     const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.52;
@@ -162,9 +184,15 @@ export function ZoomBoxPanel({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (penConfig.inputMode === 'pen-only' && e.pointerType === 'touch') return;
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on mobile WebViews
+    }
     activePointerIdRef.current = e.pointerId;
+    canvasRectRef.current = e.currentTarget.getBoundingClientRect();
 
     const tool: PenToolType =
       penConfig.activeTool === 'eraser' ||
@@ -180,29 +208,31 @@ export function ZoomBoxPanel({
       color: isHl ? penConfig.highlighterColor : penConfig.color,
       width: isHl ? penConfig.highlighterWidth : penConfig.width,
       opacity: isHl ? 0.42 : tool === 'pencil' ? 0.84 : 1,
-      points: [toPagePoint(e)],
+      points: [toPagePoint(e, canvasRectRef.current)],
       timestamps: [Date.now()],
       createdAt: Date.now(),
     };
-    redraw();
+    scheduleRedraw();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId || !activeStrokeRef.current) return;
     e.preventDefault();
-    const pt = toPagePoint(e);
+    const rect = canvasRectRef.current ?? e.currentTarget.getBoundingClientRect();
+    const pt = toPagePoint(e, rect);
     const pts = activeStrokeRef.current.points;
     const last = pts[pts.length - 1];
     if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 0.9) {
       pts.push(pt);
       activeStrokeRef.current.timestamps?.push(Date.now());
-      redraw();
+      scheduleRedraw();
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
+    canvasRectRef.current = null;
     const active = activeStrokeRef.current;
     activeStrokeRef.current = null;
     if (!active) return;

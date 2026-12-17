@@ -61,6 +61,10 @@ export function HandwritingCanvas({
   const eraserCursorRef = useRef<{ x: number; y: number } | null>(null);
   const holdShapeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingStaticRedrawRef = useRef(false);
+  const pendingLiveRedrawRef = useRef(false);
 
   // Lasso Selection State scoped to active note and lasso tool
   const [lassoSelection, setLassoSelection] = useState<{ scopeKey: string; ids: string[] }>({
@@ -103,8 +107,11 @@ export function HandwritingCanvas({
   const computeCanvasDims = useCallback(() => {
     const targetW = Math.max(300, Math.floor(width));
     const targetH = Math.max(600, Math.floor(height));
-    // Guard against Chromium/Android WebView 16,384px max canvas texture limit
-    const maxSafeDpr = Math.min(window.devicePixelRatio || 1, 2, 14000 / targetH);
+    // Guard against Chromium/Android WebView texture limits & keep mobile GPU memory lean
+    const isMobileViewport = targetW < 768;
+    const maxDprCap = isMobileViewport ? 1.5 : 2;
+    const maxTexHeight = isMobileViewport ? 8192 : 14000;
+    const maxSafeDpr = Math.min(window.devicePixelRatio || 1, maxDprCap, maxTexHeight / targetH);
     const dpr = Math.max(0.5, maxSafeDpr);
     return { targetW, targetH, dpr };
   }, [height, width]);
@@ -248,12 +255,40 @@ export function HandwritingCanvas({
     ctx.restore();
   }, [computeCanvasDims, penConfig.eraserWidth, theme, zoomBoxTarget]);
 
-  const redraw = useCallback(() => {
-    if (eraserActiveRef.current) {
-      redrawStatic();
-    }
-    redrawLive();
-  }, [redrawLive, redrawStatic]);
+  const scheduleRedraw = useCallback(
+    (includeStatic = false) => {
+      if (includeStatic || eraserActiveRef.current) {
+        pendingStaticRedrawRef.current = true;
+      }
+      pendingLiveRedrawRef.current = true;
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        if (pendingStaticRedrawRef.current) {
+          pendingStaticRedrawRef.current = false;
+          redrawStatic();
+        }
+        if (pendingLiveRedrawRef.current) {
+          pendingLiveRedrawRef.current = false;
+          redrawLive();
+        }
+      });
+    },
+    [redrawLive, redrawStatic]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (holdShapeTimerRef.current) {
+        clearTimeout(holdShapeTimerRef.current);
+        holdShapeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     redrawStatic();
@@ -263,9 +298,11 @@ export function HandwritingCanvas({
     redrawLive();
   }, [redrawLive]);
 
-  const getLocalCoords = (e: PointerEvent | React.PointerEvent): { x: number; y: number; pressure: number } => {
-    const canvas = canvasRef.current!;
-    const rect = canvas.getBoundingClientRect();
+  const getLocalCoords = (
+    e: PointerEvent | React.PointerEvent,
+    cachedRect?: DOMRect | null
+  ): { x: number; y: number; pressure: number } => {
+    const rect = cachedRect ?? canvasRef.current!.getBoundingClientRect();
     const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.52;
     const z = canvasZoom > 0 ? canvasZoom : 1;
     return {
@@ -281,8 +318,8 @@ export function HandwritingCanvas({
     // Ignore secondary mouse buttons
     if (e.pointerType === 'mouse' && e.button !== 0) return false;
 
-    // Palm rejection heuristic on tablets/touchscreens
-    if (e.pointerType === 'touch' && (e.width > 36 || e.height > 36)) {
+    // Realistic palm rejection threshold (normal fingers/thumbs on mobile report 35-65px; palms report 95px+)
+    if (e.pointerType === 'touch' && (e.width > 90 || e.height > 90)) {
       return false;
     }
 
@@ -301,7 +338,7 @@ export function HandwritingCanvas({
     if (recognized) {
       active.shape = recognized;
       active.points = shapeToSampledPoints(recognized);
-      redraw();
+      scheduleRedraw();
       pushToast(`자동 도형 보정: ${getShapeKoreanName(recognized.kind)}`, 'info');
     }
   };
@@ -325,11 +362,21 @@ export function HandwritingCanvas({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!shouldAcceptPointer(e)) return;
 
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    activePointerIdRef.current = e.pointerId;
+    // Ignore secondary finger touches while a stroke is already in progress (prevents pinch stray lines)
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+      return;
+    }
 
-    const { x, y, pressure } = getLocalCoords(e);
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Some mobile WebViews throw if pointer capture is unavailable
+    }
+    activePointerIdRef.current = e.pointerId;
+    canvasRectRef.current = e.currentTarget.getBoundingClientRect();
+
+    const { x, y, pressure } = getLocalCoords(e, canvasRectRef.current);
     const tool = penConfig.activeTool;
     const spenEraser = isStylusSideButtonEraser(e);
 
@@ -339,7 +386,7 @@ export function HandwritingCanvas({
       eraserWorkingStrokesRef.current = [...note.strokes];
       eraserCursorRef.current = { x, y };
       applyEraserAt(x, y);
-      redraw();
+      scheduleRedraw(true);
       return;
     }
 
@@ -347,13 +394,13 @@ export function HandwritingCanvas({
       setSelectedIds([]);
       setShowLassoColors(false);
       lassoPolygonRef.current = [[x, y]];
-      redraw();
+      scheduleRedraw();
       return;
     }
 
     if (tool === 'clozeTape') {
       clozeDraftRef.current = { startX: x, startY: y, currX: x, currY: y };
-      redraw();
+      scheduleRedraw();
       return;
     }
 
@@ -370,13 +417,14 @@ export function HandwritingCanvas({
       timestamps: [Date.now()],
       createdAt: Date.now(),
     };
-    redraw();
+    scheduleRedraw();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
 
+    const rect = canvasRectRef.current ?? e.currentTarget.getBoundingClientRect();
     const coalesced =
       typeof e.nativeEvent.getCoalescedEvents === 'function'
         ? e.nativeEvent.getCoalescedEvents()
@@ -385,26 +433,26 @@ export function HandwritingCanvas({
 
     if (eraserActiveRef.current) {
       for (const ev of eventsToProcess) {
-        const pt = getLocalCoords(ev);
+        const pt = getLocalCoords(ev, rect);
         eraserCursorRef.current = { x: pt.x, y: pt.y };
         applyEraserAt(pt.x, pt.y);
       }
-      redraw();
+      scheduleRedraw(true);
       return;
     }
 
     if (penConfig.activeTool === 'lasso' && lassoPolygonRef.current.length > 0) {
-      const pt = getLocalCoords(e);
+      const pt = getLocalCoords(e, rect);
       lassoPolygonRef.current.push([pt.x, pt.y]);
-      redraw();
+      scheduleRedraw();
       return;
     }
 
     if (clozeDraftRef.current) {
-      const pt = getLocalCoords(e);
+      const pt = getLocalCoords(e, rect);
       clozeDraftRef.current.currX = pt.x;
       clozeDraftRef.current.currY = pt.y;
-      redraw();
+      scheduleRedraw();
       return;
     }
 
@@ -414,23 +462,24 @@ export function HandwritingCanvas({
     // If shape already snapped during hold, keep snapped geometry stable
     if (active.shape) return;
 
+    const now = Date.now();
     for (const ev of eventsToProcess) {
-      const pt = getLocalCoords(ev);
+      const pt = getLocalCoords(ev, rect);
       const last = active.points[active.points.length - 1];
       if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 1.5) {
         active.points.push([pt.x, pt.y, pt.pressure] as StrokePoint);
-        active.timestamps?.push(Date.now());
+        active.timestamps?.push(now);
       }
     }
 
-    // 120Hz Stylus Prediction tail (renders ahead of hardware frame latency, cleared on commit)
+    // 120Hz Stylus Prediction tail (only for hardware stylus to avoid jitter on touchscreens)
     const nativeWithPred = e.nativeEvent as PointerEvent & {
       getPredictedEvents?: () => PointerEvent[];
     };
-    if (typeof nativeWithPred.getPredictedEvents === 'function') {
+    if (e.pointerType === 'pen' && typeof nativeWithPred.getPredictedEvents === 'function') {
       const predicted = nativeWithPred.getPredictedEvents();
       predictedTailRef.current = predicted.slice(0, 3).map((ev) => {
-        const pt = getLocalCoords(ev);
+        const pt = getLocalCoords(ev, rect);
         return [pt.x, pt.y, pt.pressure] as StrokePoint;
       });
     } else {
@@ -443,12 +492,13 @@ export function HandwritingCanvas({
       holdShapeTimerRef.current = setTimeout(trySnapShapeHold, penConfig.autoShapeHoldMs);
     }
 
-    redraw();
+    scheduleRedraw();
   };
 
   const finalizePointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
+    canvasRectRef.current = null;
     predictedTailRef.current = [];
     if (holdShapeTimerRef.current) {
       clearTimeout(holdShapeTimerRef.current);
@@ -478,7 +528,7 @@ export function HandwritingCanvas({
       if (found.length === 0) {
         pushToast('올가미 영역 안에 선택된 필기가 없습니다.', 'info');
       }
-      redraw();
+      redrawLive();
       return;
     }
     lassoPolygonRef.current = [];
@@ -502,7 +552,7 @@ export function HandwritingCanvas({
         addCanvasCloze(note.id, region);
         pushToast('가리기 테이프 영역을 추가했습니다. 탭하면 정답이 드러납니다.', 'success');
       }
-      redraw();
+      redrawLive();
       return;
     }
 
@@ -525,7 +575,7 @@ export function HandwritingCanvas({
     }
 
     commitNoteStrokes(note.id, [...note.strokes, active], true);
-    redraw();
+    redrawLive();
   };
 
   // Lasso Bounding Box Move & Resize Handlers
@@ -667,6 +717,7 @@ export function HandwritingCanvas({
         onPointerMove={handlePointerMove}
         onPointerUp={finalizePointer}
         onPointerCancel={finalizePointer}
+        onLostPointerCapture={finalizePointer}
         style={{
           position: 'absolute',
           inset: 0,

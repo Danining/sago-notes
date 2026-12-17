@@ -53,12 +53,12 @@ export function NoteWorkspace({
   onToggleLeftSidebar,
   onToggleRightPanel,
 }: NoteWorkspaceProps) {
-  const notes = useAppStore((s) => s.notes);
   const folders = useAppStore((s) => s.folders);
   const theme = useAppStore((s) => s.theme);
   const penConfig = useAppStore((s) => s.penConfig);
   const studyHideAll = useAppStore((s) => s.studyHideAll);
-  const docHistory = useAppStore((s) => s.docHistory);
+  const activeNoteId = activeNote?.id ?? null;
+  const noteHistory = useAppStore((s) => (activeNoteId ? s.docHistory[activeNoteId] : undefined));
   const unlockedNoteIds = useAppStore((s) => s.unlockedNoteIds);
   const splitNoteId = useAppStore((s) => s.splitNoteId);
   const findReplaceOpen = useAppStore((s) => s.findReplaceOpen);
@@ -86,7 +86,6 @@ export function NoteWorkspace({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const isActiveLocked = Boolean(activeNote?.isLocked && !unlockedNoteIds[activeNote.id]);
-  const noteHistory = activeNote ? docHistory[activeNote.id] : undefined;
   const canUndoDoc = Boolean(!isActiveLocked && noteHistory && noteHistory.past.length > 0);
   const canRedoDoc = Boolean(!isActiveLocked && noteHistory && noteHistory.future.length > 0);
 
@@ -99,25 +98,41 @@ export function NoteWorkspace({
   const [dragOverSago, setDragOverSago] = useState(false);
   const [zoomTargetRect, setZoomTargetRect] = useState({ x: 48, y: 140, width: 260, height: 85 });
 
-  // Measure synchronized overlay canvas dimensions via ResizeObserver
+  // Measure synchronized overlay canvas dimensions via debounced + thresholded ResizeObserver
+  // so normal line-wrapping while typing on mobile never reallocates GPU canvas textures!
   useEffect(() => {
     const el = stageRef.current;
-    if (!el) return;
+    if (!el || activeNote?.canvasMode === 'editor-only') return;
 
-    const measure = () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const applyMeasure = () => {
       const rect = el.getBoundingClientRect();
-      const targetHeight = Math.max(
+      const nextWidth = Math.max(300, Math.floor(rect.width));
+      const nextHeight = Math.max(
         el.scrollHeight,
         activeNote?.canvasHeight || 1050,
         window.innerHeight - 100
       );
-      setStageSize({ width: Math.max(300, rect.width), height: targetHeight });
+      setStageSize((prev) => {
+        if (Math.abs(prev.width - nextWidth) < 2 && Math.abs(prev.height - nextHeight) < 48) {
+          return prev;
+        }
+        return { width: nextWidth, height: nextHeight };
+      });
     };
 
-    measure();
-    const ro = new ResizeObserver(measure);
+    const scheduleMeasure = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(applyMeasure, 120);
+    };
+
+    applyMeasure();
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (timer) clearTimeout(timer);
+      ro.disconnect();
+    };
   }, [activeNote?.id, activeNote?.blocks.length, activeNote?.canvasHeight, activeNote?.canvasMode]);
 
   const handleQuickActionReady = useCallback(
@@ -141,7 +156,7 @@ export function NoteWorkspace({
       setSplitNoteId(null);
       return;
     }
-    const candidate = notes.find((n) => n.id !== activeNote?.id);
+    const candidate = useAppStore.getState().notes.find((n) => n.id !== activeNote?.id);
     if (!candidate) {
       pushToast('분할 화면에 띄울 다른 노트를 먼저 하나 만들어 주세요.', 'info');
       return;
@@ -173,7 +188,7 @@ export function NoteWorkspace({
       className="relative flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] overflow-hidden"
     >
       {/* Top Workspace Header Bar */}
-      <header className="no-print flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-md px-2.5 sm:px-3.5 pt-safe">
+      <header className="no-print flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:bg-[var(--bg-surface)]/85 sm:backdrop-blur-md px-2.5 sm:px-3.5 pt-safe">
         <div className="flex items-center gap-1.5 min-w-0">
           {deviceMode !== 'mobile' && (
             <button

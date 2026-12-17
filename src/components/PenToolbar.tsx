@@ -87,7 +87,7 @@ export function PenToolbar({ noteId, canvasMode, paperStyle, deviceMode }: PenTo
     const patch: Partial<typeof penConfig> = { activeTool: tool, activePresetId: null };
     // CRITICAL FIX: Never unlock the global page overlay while the user is actively drawing inside a PDF or Inline Sketch block!
     if (!isSubTarget && penConfig.inputMode === 'locked') {
-      patch.inputMode = 'pen-only';
+      patch.inputMode = deviceMode === 'mobile' ? 'touch-and-pen' : 'pen-only';
     }
     updatePenConfig(patch);
   };
@@ -133,9 +133,9 @@ export function PenToolbar({ noteId, canvasMode, paperStyle, deviceMode }: PenTo
       }}
       className={`${
         deviceMode === 'mobile'
-          ? 'sticky top-0 z-30 mx-2 my-1.5'
-          : 'sticky top-3 z-30 mx-auto my-2 max-w-[96%]'
-      } no-print w-fit rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md px-2.5 py-2 select-none`}
+          ? 'sticky top-0 z-30 mx-2 my-1.5 bg-[var(--bg-surface)]'
+          : 'sticky top-3 z-30 mx-auto my-2 max-w-[96%] bg-[var(--bg-surface)]/95 backdrop-blur-md'
+      } no-print w-fit rounded-2xl border border-[var(--border-subtle)] px-2.5 py-2 select-none`}
     >
       {/* Active Sub-Canvas Target Indicator (PDF / Inline Sketch) */}
       {isSubTarget && (

@@ -189,7 +189,7 @@ function scheduleNotePersist(note: Note): void {
     saveTimers.delete(note.id);
     persistNoteToDisk(note).catch(() => undefined);
     maybeRecordAutoSnapshot(note).catch(() => undefined);
-  }, 240);
+  }, 600);
   saveTimers.set(note.id, timer);
 }
 
@@ -1264,10 +1264,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const nextVisible = !s.penConfig.toolbarVisible;
       const onSubCanvas = s.penConfig.activeCanvasTarget !== 'page';
+      const defaultUnlockMode =
+        typeof window !== 'undefined' && window.innerWidth < 768 ? 'touch-and-pen' : 'pen-only';
       const nextInputMode = onSubCanvas
         ? 'locked'
         : nextVisible && s.penConfig.inputMode === 'locked'
-        ? 'pen-only'
+        ? defaultUnlockMode
         : !nextVisible
         ? 'locked'
         : s.penConfig.inputMode;

@@ -42,7 +42,6 @@ interface BlockEditorProps {
 }
 
 export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
-  const notes = useAppStore((s) => s.notes);
   const editorSyncVersion = useAppStore((s) => s.editorSyncVersion);
   const updateNoteTitle = useAppStore((s) => s.updateNoteTitle);
   const updateNoteIcon = useAppStore((s) => s.updateNoteIcon);
@@ -63,6 +62,8 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [draggedIdx, setDraggedIdx] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{ index: number; position: 'before' | 'after' } | null>(null);
+  const [titleDraft, setTitleDraft] = useState<{ noteId: string; value: string } | null>(null);
+  const isTitleComposingRef = useRef(false);
 
   // Slash command popup state
   const [slashState, setSlashState] = useState<{
@@ -94,6 +95,7 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
   const draggedIdxRef = useRef<number | null>(null);
 
   const noteId = note.id;
+  const displayedTitle = titleDraft?.noteId === noteId ? titleDraft.value : note.title;
 
   // Combine store-wide DOM sync version (tag/footnote/study mutations) + local slash/wikilink syncs
   const effectiveSyncToken = localSyncToken + editorSyncVersion * 1000;
@@ -559,10 +561,12 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
     setTimeout(checkSelectionToolbar, 30);
   }, [checkSelectionToolbar, updateBlock]);
 
+  const notesCount = useAppStore((s) => s.notes.length);
   const backlinks = useMemo(
     () => getBacklinksForNote(note.title, note.id),
+    // Recompute when note identity/title, note count, or explicit sync version changes (not every single keystroke)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [note.title, note.id, notes, getBacklinksForNote]
+    [note.title, note.id, notesCount, editorSyncVersion, getBacklinksForNote]
   );
 
   const numberedIndices = useMemo(() => {
@@ -629,8 +633,34 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
             <h1 className="sr-only">{note.title || '제목 없는 노트'}</h1>
             <input
               type="text"
-              value={note.title}
-              onChange={(e) => updateNoteTitle(note.id, e.target.value)}
+              value={displayedTitle}
+              onCompositionStart={() => {
+                isTitleComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isTitleComposingRef.current = false;
+                const val = e.currentTarget.value;
+                setTitleDraft(null);
+                updateNoteTitle(note.id, val);
+              }}
+              onChange={(e) => {
+                const val = e.target.value;
+                const nativeComposing = Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                if (isTitleComposingRef.current || nativeComposing) {
+                  setTitleDraft({ noteId: note.id, value: val });
+                  return;
+                }
+                setTitleDraft(null);
+                updateNoteTitle(note.id, val);
+              }}
+              onBlur={(e) => {
+                isTitleComposingRef.current = false;
+                const val = e.currentTarget.value;
+                if (titleDraft?.noteId === note.id) {
+                  setTitleDraft(null);
+                  updateNoteTitle(note.id, val);
+                }
+              }}
               placeholder="노트 제목을 입력하세요..."
               style={{ fontFamily: 'var(--font-serif)' }}
               className="w-full bg-transparent text-[20px] sm:text-3xl font-bold tracking-tight text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
@@ -863,7 +893,7 @@ export function BlockEditor({ note, onQuickActionReady }: BlockEditorProps) {
       {wikiState && (
         <WikiLinkPopup
           query={wikiState.query}
-          notes={notes}
+          notes={useAppStore.getState().notes}
           currentNoteId={note.id}
           position={{ top: wikiState.rect.bottom + 8, left: wikiState.rect.left }}
           onSelect={handleSelectWikiLink}

@@ -91,6 +91,7 @@ export function TableBlock({ block, onChange }: TableBlockProps) {
 
   /** Keyboard navigation: Tab / Shift+Tab / Enter (auto-adds row at end!) / ArrowUp / ArrowDown */
   const handleCellKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, rIdx: number, cIdx: number) => {
+    if (e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) return;
     if (e.key === 'Tab') {
       e.preventDefault();
       if (e.shiftKey) {

@@ -156,6 +156,7 @@ export const BlockItem = memo(function BlockItem({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isComposingRef = useRef(false);
+  const isToggleComposingRef = useRef(false);
   const lastCommittedHtmlRef = useRef(block.content);
   const lastSyncTokenRef = useRef(forceSyncToken);
 
@@ -171,7 +172,7 @@ export const BlockItem = memo(function BlockItem({
     return () => registerEditableRef(block.id, null);
   }, [block.id, block.type, registerEditableRef]);
 
-  // Synchronize rich-text DOM accurately without caret jumps during regular typing
+  // Synchronize rich-text DOM accurately without caret jumps or Korean IME interruption
   useEffect(() => {
     const el = editableRef.current;
     if (!el) return;
@@ -179,21 +180,31 @@ export const BlockItem = memo(function BlockItem({
     const tokenChanged = forceSyncToken !== lastSyncTokenRef.current;
     lastSyncTokenRef.current = forceSyncToken;
 
-    if (!isActive || tokenChanged || block.content !== lastCommittedHtmlRef.current) {
-      if (el.innerHTML !== (block.content || '')) {
-        el.innerHTML = block.content || '';
+    // Never overwrite DOM while the user is actively composing Hangul/CJK IME text
+    if (isActive && isComposingRef.current && !tokenChanged) {
+      return;
+    }
+
+    // Only sync from props when the block is not focused OR an explicit external sync token fired
+    // (Undo/Redo, Slash Command, WikiLink, Find/Replace, Block conversion).
+    // Comparing block.content !== lastCommittedHtmlRef while focused breaks rapid mobile IME input
+    // when an earlier render commits while a newer jamo is already in the DOM.
+    if (!isActive || tokenChanged) {
+      const targetHtml = block.content || '';
+      if (el.innerHTML !== targetHtml) {
+        el.innerHTML = targetHtml;
         if (isActive) {
           placeCaretAtEnd(el);
         }
       }
-      lastCommittedHtmlRef.current = block.content || '';
+      lastCommittedHtmlRef.current = targetHtml;
     }
   }, [block.content, block.type, forceSyncToken]);
 
   useEffect(() => {
     const el = toggleBodyRef.current;
     if (!el) return;
-    if (document.activeElement !== el && el.innerHTML !== (block.toggleBody || '')) {
+    if (document.activeElement !== el && !isToggleComposingRef.current && el.innerHTML !== (block.toggleBody || '')) {
       el.innerHTML = block.toggleBody || '';
     }
   }, [block.toggleBody, block.isOpen]);
@@ -224,58 +235,83 @@ export const BlockItem = memo(function BlockItem({
     };
   }, [block.assetId, block.type, getAssetUrl]);
 
-  const handleRichInput = () => {
-    const el = editableRef.current;
-    if (!el) return;
+  const flushRichContent = useCallback(
+    (runTriggers: boolean) => {
+      const el = editableRef.current;
+      if (!el) return;
 
-    const plain = el.textContent || '';
+      const plain = el.textContent || '';
 
-    // 1. Real-time Markdown prefix triggers (skip mid-Hangul IME composition)
-    if (!isComposingRef.current) {
-      const mdTrigger = detectMarkdownShortcut(plain, block.type);
-      if (mdTrigger) {
-        onCloseSlash();
-        if (mdTrigger.type === 'divider') {
-          el.innerHTML = '';
-          lastCommittedHtmlRef.current = '';
-          emitUpdate({ type: 'divider', content: '' });
-          onInsertBelow(index, 'paragraph', '');
+      // 1. Real-time Markdown prefix triggers (only when not mid-IME composition)
+      if (runTriggers) {
+        const mdTrigger = detectMarkdownShortcut(plain, block.type);
+        if (mdTrigger) {
+          onCloseSlash();
+          if (mdTrigger.type === 'divider') {
+            el.innerHTML = '';
+            lastCommittedHtmlRef.current = '';
+            emitUpdate({ type: 'divider', content: '' });
+            onInsertBelow(index, 'paragraph', '');
+            return;
+          }
+          const safeRemainder = escapeHtml(mdTrigger.remainingText);
+          el.innerHTML = safeRemainder;
+          lastCommittedHtmlRef.current = safeRemainder;
+          emitUpdate({ type: mdTrigger.type, content: safeRemainder });
+          placeCaretAtEnd(el);
           return;
         }
-        const safeRemainder = escapeHtml(mdTrigger.remainingText);
-        el.innerHTML = safeRemainder;
-        lastCommittedHtmlRef.current = safeRemainder;
-        emitUpdate({ type: mdTrigger.type, content: safeRemainder });
-        placeCaretAtEnd(el);
+      }
+
+      const html = el.innerHTML;
+      if (html !== lastCommittedHtmlRef.current) {
+        lastCommittedHtmlRef.current = html;
+        emitUpdate({ content: html });
+      }
+
+      if (!runTriggers) return;
+
+      // 2. Detect [[WikiLink]] trigger before caret
+      const beforeCaret = getTextBeforeCaret(el).replace(/\u00A0/g, ' ');
+      const wikiMatch = beforeCaret.match(/\[\[([^[\]\n]*)$/);
+      if (wikiMatch) {
+        onCloseSlash();
+        onOpenWikiLink(block.id, wikiMatch[1], getCaretRect(el));
         return;
       }
-    }
+      onCloseWikiLink();
 
-    const html = el.innerHTML;
-    lastCommittedHtmlRef.current = html;
-    emitUpdate({ content: html });
-
-    // 2. Detect [[WikiLink]] trigger before caret
-    const beforeCaret = getTextBeforeCaret(el).replace(/\u00A0/g, ' ');
-    const wikiMatch = beforeCaret.match(/\[\[([^[\]\n]*)$/);
-    if (wikiMatch) {
+      // 3. Detect /Slash Command trigger at start of line or after whitespace
+      const slashMatch = beforeCaret.match(/(?:^|\s)\/([가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9_-]*)$/);
+      if (slashMatch) {
+        onOpenSlash(block.id, slashMatch[1], getCaretRect(el));
+        return;
+      }
       onCloseSlash();
-      onOpenWikiLink(block.id, wikiMatch[1], getCaretRect(el));
-      return;
-    }
-    onCloseWikiLink();
+    },
+    [block.id, block.type, emitUpdate, index, onCloseSlash, onCloseWikiLink, onInsertBelow, onOpenSlash, onOpenWikiLink]
+  );
 
-    // 3. Detect /Slash Command trigger at start of line or after whitespace
-    const slashMatch = beforeCaret.match(/(?:^|\s)\/([가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9_-]*)$/);
-    if (slashMatch) {
-      onOpenSlash(block.id, slashMatch[1], getCaretRect(el));
+  const handleRichInput = (e?: React.FormEvent<HTMLDivElement>) => {
+    const nativeInput = e?.nativeEvent as InputEvent | undefined;
+    const isNativeComposing = Boolean(nativeInput?.isComposing);
+    if (isComposingRef.current || isNativeComposing) {
+      // Let mobile/desktop Korean IME finish composing natively in DOM with zero React re-renders
       return;
     }
-    onCloseSlash();
+    flushRichContent(true);
+  };
+
+  const handleRichBlur = () => {
+    isComposingRef.current = false;
+    flushRichContent(false);
   };
 
   const handleRichKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (isComposingRef.current) return;
+    // Guard against Korean/CJK IME composition keys (including Android WebView keyCode 229 / 'Process')
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) {
+      return;
+    }
     const el = editableRef.current;
     if (!el) return;
 
@@ -473,17 +509,22 @@ export const BlockItem = memo(function BlockItem({
       suppressContentEditableWarning
       data-placeholder={placeholderMap[block.type] || '내용 입력...'}
       onInput={handleRichInput}
+      onBlur={handleRichBlur}
       onPaste={handleRichPaste}
       onKeyDown={handleRichKeyDown}
       onClick={handleRichClick}
       onMouseUp={onSelectionChange}
-      onKeyUp={onSelectionChange}
+      onKeyUp={(e) => {
+        if (!isComposingRef.current && !e.nativeEvent.isComposing) {
+          onSelectionChange();
+        }
+      }}
       onCompositionStart={() => {
         isComposingRef.current = true;
       }}
       onCompositionEnd={() => {
         isComposingRef.current = false;
-        handleRichInput();
+        flushRichContent(true);
       }}
       className={`min-h-[1.75rem] w-full outline-none break-words ${textStyleClass[block.type] || ''} ${extraClass}`}
     />
@@ -605,7 +646,22 @@ export const BlockItem = memo(function BlockItem({
                   contentEditable
                   suppressContentEditableWarning
                   data-placeholder="접혀 있을 세부 내용을 입력하세요..."
-                  onInput={(e) => emitUpdate({ toggleBody: e.currentTarget.innerHTML })}
+                  onCompositionStart={() => {
+                    isToggleComposingRef.current = true;
+                  }}
+                  onCompositionEnd={(e) => {
+                    isToggleComposingRef.current = false;
+                    emitUpdate({ toggleBody: e.currentTarget.innerHTML });
+                  }}
+                  onInput={(e) => {
+                    const nativeInput = e.nativeEvent as InputEvent;
+                    if (isToggleComposingRef.current || nativeInput?.isComposing) return;
+                    emitUpdate({ toggleBody: e.currentTarget.innerHTML });
+                  }}
+                  onBlur={(e) => {
+                    isToggleComposingRef.current = false;
+                    emitUpdate({ toggleBody: e.currentTarget.innerHTML });
+                  }}
                   className="min-h-[1.5rem] text-sm leading-6 text-[var(--text-secondary)] outline-none"
                 />
               </div>

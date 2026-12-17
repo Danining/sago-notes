@@ -101,13 +101,16 @@ function PdfPageView({
   const [observedVisible, setObservedVisible] = useState(true);
   const isVisible = !virtualized || observedVisible;
   const [pageSize, setPageSize] = useState({ width: 620, height: 840 });
-  const [erasingPreview, setErasingPreview] = useState<VectorStroke[] | null>(null);
 
   const activeStrokeRef = useRef<VectorStroke | null>(null);
   const eraserWorkingRef = useRef<VectorStroke[] | null>(null);
   const clozeDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
   const tempStylusEraserRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingStaticRef = useRef(false);
+  const pendingLiveRef = useRef(false);
 
   // Virtualize pages when viewing all pages simultaneously to prevent multi-hundred canvas OOM
   useEffect(() => {
@@ -126,6 +129,15 @@ function PdfPageView({
     return () => observer.disconnect();
   }, [virtualized]);
 
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
   // Render PDF page via pdfjs-dist only while visible
   useEffect(() => {
     if (!isVisible) return;
@@ -137,7 +149,7 @@ function PdfPageView({
       .then((page) => {
         if (cancelled) return;
         const viewport = page.getViewport({ scale });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.5 : 2);
         const canvas = pdfCanvasRef.current;
         if (!canvas) return;
         canvas.width = Math.floor(viewport.width * dpr);
@@ -161,9 +173,7 @@ function PdfPageView({
     };
   }, [isVisible, pdfDoc, pageNumber, scale]);
 
-  const displayedStrokes = erasingPreview ?? strokes;
-
-  // Layer 1: Static Committed Vector Strokes Cache
+  // Layer 1: Static Committed Vector Strokes Cache (reads eraserWorkingRef directly without React setState)
   const redrawStatic = useCallback(() => {
     if (!isVisible) return;
     const canvas = staticInkRef.current;
@@ -171,7 +181,7 @@ function PdfPageView({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.5 : 2);
     const w = Math.max(100, Math.floor(pageSize.width));
     const h = Math.max(100, Math.floor(pageSize.height));
 
@@ -184,15 +194,16 @@ function PdfPageView({
     ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
     ctx.clearRect(0, 0, w / scale, h / scale);
 
+    const strokesToDraw = eraserWorkingRef.current ?? strokes;
     const isDark = theme === 'dark';
-    for (const s of displayedStrokes) {
+    for (const s of strokesToDraw) {
       if (s.tool === 'highlighter') renderStroke(ctx, s, { isDark });
     }
-    for (const s of displayedStrokes) {
+    for (const s of strokesToDraw) {
       if (s.tool !== 'highlighter') renderStroke(ctx, s, { isDark });
     }
     ctx.restore();
-  }, [displayedStrokes, isVisible, pageSize.height, pageSize.width, scale, theme]);
+  }, [isVisible, pageSize.height, pageSize.width, scale, strokes, theme]);
 
   // Layer 2: O(1) Live Active Stroke / Cloze Draft Layer
   const redrawLive = useCallback(() => {
@@ -202,7 +213,7 @@ function PdfPageView({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.5 : 2);
     const w = Math.max(100, Math.floor(pageSize.width));
     const h = Math.max(100, Math.floor(pageSize.height));
 
@@ -232,6 +243,26 @@ function PdfPageView({
     ctx.restore();
   }, [isVisible, pageSize.height, pageSize.width, scale, theme]);
 
+  const scheduleDraw = useCallback(
+    (includeStatic = false) => {
+      if (includeStatic) pendingStaticRef.current = true;
+      pendingLiveRef.current = true;
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        if (pendingStaticRef.current) {
+          pendingStaticRef.current = false;
+          redrawStatic();
+        }
+        if (pendingLiveRef.current) {
+          pendingLiveRef.current = false;
+          redrawLive();
+        }
+      });
+    },
+    [redrawLive, redrawStatic]
+  );
+
   useEffect(() => {
     redrawStatic();
   }, [redrawStatic]);
@@ -240,8 +271,11 @@ function PdfPageView({
     redrawLive();
   }, [redrawLive]);
 
-  const toPdfSpace = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = liveInkRef.current!.getBoundingClientRect();
+  const toPdfSpace = (
+    e: PointerEvent | React.PointerEvent<HTMLCanvasElement>,
+    cachedRect?: DOMRect | null
+  ) => {
+    const rect = cachedRect ?? liveInkRef.current!.getBoundingClientRect();
     const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.52;
     return {
       x: (e.clientX - rect.left) / scale,
@@ -260,32 +294,38 @@ function PdfPageView({
       for (const s of current) next.push(...eraseStrokePartially(s, x, y, radius));
       eraserWorkingRef.current = next;
     }
-    setErasingPreview(eraserWorkingRef.current);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pdfInkMode) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (e.pointerType === 'touch' && (e.width > 36 || e.height > 36)) return;
+    if (e.pointerType === 'touch' && (e.width > 90 || e.height > 90)) return;
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
 
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on mobile WebViews
+    }
     activePointerIdRef.current = e.pointerId;
+    canvasRectRef.current = e.currentTarget.getBoundingClientRect();
 
-    const pt = toPdfSpace(e);
+    const pt = toPdfSpace(e, canvasRectRef.current);
     const sideEraser = isStylusSideButtonEraser(e);
     tempStylusEraserRef.current = sideEraser;
 
     if (sideEraser || penConfig.activeTool === 'eraser') {
       eraserWorkingRef.current = [...strokes];
       applyPdfEraseAt(pt.x, pt.y);
+      scheduleDraw(true);
       return;
     }
 
     if (penConfig.activeTool === 'clozeTape') {
       clozeDraftRef.current = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y };
-      redrawLive();
+      scheduleDraw();
       return;
     }
 
@@ -303,47 +343,65 @@ function PdfPageView({
       timestamps: [Date.now()],
       createdAt: Date.now(),
     };
-    redrawLive();
+    scheduleDraw();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
     e.stopPropagation();
-    const pt = toPdfSpace(e);
+
+    const rect = canvasRectRef.current ?? e.currentTarget.getBoundingClientRect();
+    const native = e.nativeEvent;
+    const events: PointerEvent[] =
+      typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native];
+    const list = events.length > 0 ? events : [native];
 
     if (eraserWorkingRef.current) {
-      applyPdfEraseAt(pt.x, pt.y);
+      for (const ev of list) {
+        const pt = toPdfSpace(ev, rect);
+        applyPdfEraseAt(pt.x, pt.y);
+      }
+      scheduleDraw(true);
       return;
     }
 
     if (clozeDraftRef.current) {
+      const pt = toPdfSpace(e, rect);
       clozeDraftRef.current.x1 = pt.x;
       clozeDraftRef.current.y1 = pt.y;
-      redrawLive();
+      scheduleDraw();
       return;
     }
 
     const active = activeStrokeRef.current;
     if (!active) return;
-    const last = active.points[active.points.length - 1];
-    if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 1.2) {
-      active.points.push([pt.x, pt.y, pt.pressure] as StrokePoint);
-      active.timestamps?.push(Date.now());
-      redrawLive();
+    const now = Date.now();
+    let appended = false;
+    for (const ev of list) {
+      const pt = toPdfSpace(ev, rect);
+      const last = active.points[active.points.length - 1];
+      if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 1.2) {
+        active.points.push([pt.x, pt.y, pt.pressure] as StrokePoint);
+        active.timestamps?.push(now);
+        appended = true;
+      }
     }
+    if (appended) scheduleDraw();
   };
 
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
+    canvasRectRef.current = null;
     tempStylusEraserRef.current = false;
 
     if (eraserWorkingRef.current) {
       const next = eraserWorkingRef.current;
       eraserWorkingRef.current = null;
-      setErasingPreview(null);
       onCommitStrokes(next);
+      redrawStatic();
+      redrawLive();
       return;
     }
 
@@ -421,6 +479,7 @@ function PdfPageView({
             onPointerMove={handlePointerMove}
             onPointerUp={finishPointer}
             onPointerCancel={finishPointer}
+            onLostPointerCapture={finishPointer}
             style={{
               position: 'absolute',
               inset: 0,

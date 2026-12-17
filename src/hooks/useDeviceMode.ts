@@ -35,11 +35,17 @@ export function useDeviceMode(): DeviceEnvironment {
       }
     };
 
+    let vvRaf: number | null = null;
     const handleVisualViewport = () => {
-      const vv = window.visualViewport;
-      if (!vv) return;
-      const diff = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      setKeyboardInset(diff > 80 ? diff : 0);
+      if (vvRaf !== null) return;
+      vvRaf = requestAnimationFrame(() => {
+        vvRaf = null;
+        const vv = window.visualViewport;
+        if (!vv) return;
+        const rawDiff = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+        const nextInset = rawDiff > 80 ? rawDiff : 0;
+        setKeyboardInset((prev) => (Math.abs(prev - nextInset) < 8 ? prev : nextInset));
+      });
     };
 
     window.addEventListener('resize', handleResize);
@@ -48,6 +54,7 @@ export function useDeviceMode(): DeviceEnvironment {
     window.visualViewport?.addEventListener('scroll', handleVisualViewport);
 
     return () => {
+      if (vvRaf !== null) cancelAnimationFrame(vvRaf);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('pointerdown', handlePointer);
       window.visualViewport?.removeEventListener('resize', handleVisualViewport);

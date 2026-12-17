@@ -55,7 +55,6 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
 
   const [width, setWidth] = useState(680);
   const [zoom, setZoom] = useState(1);
-  const [erasingPreview, setErasingPreview] = useState<VectorStroke[] | null>(null);
   const [undoStack, setUndoStack] = useState<VectorStroke[][]>([]);
   const [redoStack, setRedoStack] = useState<VectorStroke[][]>([]);
 
@@ -63,8 +62,12 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
   const eraserWorkingRef = useRef<VectorStroke[] | null>(null);
   const eraserCursorRef = useRef<{ x: number; y: number } | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const pendingStaticRef = useRef(false);
+  const pendingLiveRef = useRef(false);
 
   const inkActive =
     penConfig.activeCanvasTarget !== 'page' &&
@@ -74,10 +77,17 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
   const height = block.sketchHeight || 340;
   const paperStyle = block.sketchPaperStyle || 'grid';
   const committedStrokes = useMemo(() => block.sketchStrokes || [], [block.sketchStrokes]);
-  const displayedStrokes = erasingPreview ?? committedStrokes;
 
   useEffect(() => {
     return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (holdTimerRef.current) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
       const cur = useAppStore.getState().penConfig.activeCanvasTarget;
       if (cur !== 'page' && cur.kind === 'sketch' && cur.blockId === block.id) {
         useAppStore.getState().setActiveCanvasTarget('page');
@@ -90,7 +100,7 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     if (!el) return;
     const measure = () => {
       const w = Math.max(260, Math.floor(el.clientWidth));
-      setWidth(w);
+      setWidth((prev) => (Math.abs(prev - w) < 2 ? prev : w));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -123,14 +133,14 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     onChange({ sketchStrokes: next });
   };
 
-  // Layer 1: Static Cache Canvas
+  // Layer 1: Static Cache Canvas (reads eraserWorkingRef directly with zero React setState while erasing)
   const redrawStatic = useCallback(() => {
     const canvas = staticCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, width < 768 ? 1.5 : 2);
     const drawW = Math.floor(width * zoom);
     const drawH = Math.floor(height * zoom);
     if (canvas.width !== Math.floor(drawW * dpr) || canvas.height !== Math.floor(drawH * dpr)) {
@@ -142,15 +152,16 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
+    const strokesToDraw = eraserWorkingRef.current ?? committedStrokes;
     const isDark = theme === 'dark';
-    for (const s of displayedStrokes) {
+    for (const s of strokesToDraw) {
       if (s.tool === 'highlighter') renderStroke(ctx, s, { isDark });
     }
-    for (const s of displayedStrokes) {
+    for (const s of strokesToDraw) {
       if (s.tool !== 'highlighter') renderStroke(ctx, s, { isDark });
     }
     ctx.restore();
-  }, [displayedStrokes, height, theme, width, zoom]);
+  }, [committedStrokes, height, theme, width, zoom]);
 
   // Layer 2: O(1) Live Stroke Canvas
   const redrawLive = useCallback(() => {
@@ -159,7 +170,7 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, width < 768 ? 1.5 : 2);
     const drawW = Math.floor(width * zoom);
     const drawH = Math.floor(height * zoom);
     if (canvas.width !== Math.floor(drawW * dpr) || canvas.height !== Math.floor(drawH * dpr)) {
@@ -191,6 +202,26 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     ctx.restore();
   }, [height, penConfig.eraserWidth, theme, width, zoom]);
 
+  const scheduleDraw = useCallback(
+    (includeStatic = false) => {
+      if (includeStatic) pendingStaticRef.current = true;
+      pendingLiveRef.current = true;
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        if (pendingStaticRef.current) {
+          pendingStaticRef.current = false;
+          redrawStatic();
+        }
+        if (pendingLiveRef.current) {
+          pendingLiveRef.current = false;
+          redrawLive();
+        }
+      });
+    },
+    [redrawLive, redrawStatic]
+  );
+
   useEffect(() => {
     redrawStatic();
   }, [redrawStatic]);
@@ -199,8 +230,11 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     redrawLive();
   }, [redrawLive]);
 
-  const toLocal = (e: PointerEvent | React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = liveCanvasRef.current!.getBoundingClientRect();
+  const toLocal = (
+    e: PointerEvent | React.PointerEvent<HTMLCanvasElement>,
+    cachedRect?: DOMRect | null
+  ) => {
+    const rect = cachedRect ?? liveCanvasRef.current!.getBoundingClientRect();
     const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.52;
     return {
       x: (e.clientX - rect.left) / zoom,
@@ -219,27 +253,32 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
       for (const s of current) next.push(...eraseStrokePartially(s, x, y, r));
       eraserWorkingRef.current = next;
     }
-    setErasingPreview(eraserWorkingRef.current);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!inkActive) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (e.pointerType === 'touch' && (e.width > 36 || e.height > 36)) return;
+    if (e.pointerType === 'touch' && (e.width > 90 || e.height > 90)) return;
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
 
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on mobile WebViews
+    }
     activePointerIdRef.current = e.pointerId;
+    canvasRectRef.current = e.currentTarget.getBoundingClientRect();
 
-    const pt = toLocal(e);
+    const pt = toLocal(e, canvasRectRef.current);
     const sideEraser = isStylusSideButtonEraser(e);
 
     if (sideEraser || penConfig.activeTool === 'eraser') {
       eraserWorkingRef.current = [...committedStrokes];
       eraserCursorRef.current = { x: pt.x, y: pt.y };
       applyEraseAt(pt.x, pt.y);
-      redrawLive();
+      scheduleDraw(true);
       return;
     }
 
@@ -259,7 +298,7 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
       timestamps: [Date.now()],
       createdAt: Date.now(),
     };
-    redrawLive();
+    scheduleDraw();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -267,6 +306,7 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
     e.preventDefault();
     e.stopPropagation();
 
+    const rect = canvasRectRef.current ?? e.currentTarget.getBoundingClientRect();
     const native = e.nativeEvent;
     const events: PointerEvent[] =
       typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native];
@@ -274,23 +314,24 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
 
     if (eraserWorkingRef.current) {
       for (const ev of list) {
-        const pt = toLocal(ev);
+        const pt = toLocal(ev, rect);
         eraserCursorRef.current = { x: pt.x, y: pt.y };
         applyEraseAt(pt.x, pt.y);
       }
-      redrawLive();
+      scheduleDraw(true);
       return;
     }
 
     const active = activeStrokeRef.current;
     if (!active || active.shape) return;
 
+    const now = Date.now();
     for (const ev of list) {
-      const pt = toLocal(ev);
+      const pt = toLocal(ev, rect);
       const last = active.points[active.points.length - 1];
       if (!last || Math.hypot(pt.x - last[0], pt.y - last[1]) >= 1.2) {
         active.points.push([pt.x, pt.y, pt.pressure] as StrokePoint);
-        active.timestamps?.push(Date.now());
+        active.timestamps?.push(now);
       }
     }
 
@@ -303,18 +344,19 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
         if (shape) {
           cur.shape = shape;
           cur.points = shapeToSampledPoints(shape);
-          redrawLive();
+          scheduleDraw();
           pushToast(`도형 자동 보정: ${getShapeKoreanName(shape.kind)}`, 'info');
         }
       }, penConfig.autoShapeHoldMs);
     }
 
-    redrawLive();
+    scheduleDraw();
   };
 
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
+    canvasRectRef.current = null;
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
@@ -324,8 +366,8 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
       const next = eraserWorkingRef.current;
       eraserWorkingRef.current = null;
       eraserCursorRef.current = null;
-      setErasingPreview(null);
       commitSketchStrokes(next);
+      redrawStatic();
       redrawLive();
       return;
     }
@@ -498,6 +540,13 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
         ref={containerRef}
         onTouchStart={(e) => {
           if (e.touches.length === 2) {
+            // Cancel any in-progress 1-finger stroke when a 2-finger pinch begins
+            if (activeStrokeRef.current) {
+              activeStrokeRef.current = null;
+              activePointerIdRef.current = null;
+              canvasRectRef.current = null;
+              redrawLive();
+            }
             const dist = Math.hypot(
               e.touches[0].clientX - e.touches[1].clientX,
               e.touches[0].clientY - e.touches[1].clientY
@@ -545,6 +594,7 @@ export function SketchBlock({ block, onChange }: SketchBlockProps) {
             onPointerMove={handlePointerMove}
             onPointerUp={finishPointer}
             onPointerCancel={finishPointer}
+            onLostPointerCapture={finishPointer}
             style={{
               position: 'absolute',
               inset: 0,

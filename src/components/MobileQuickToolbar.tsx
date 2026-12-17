@@ -46,7 +46,7 @@ export function MobileQuickToolbar({ keyboardInset, onInsertBlock }: MobileQuick
   return (
     <div
       style={{ bottom: `${bottomOffset}px` }}
-      className="fixed left-0 right-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/95 backdrop-blur-md px-2 py-1.5"
+      className="fixed left-0 right-0 z-30 flex items-center gap-1 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1.5"
     >
       {buttons.map((b) => (
         <button

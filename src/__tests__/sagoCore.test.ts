@@ -2,7 +2,7 @@ import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { useAppStore } from '../store/useAppStore';
 import type { Note } from '../types/note';
-import { simplifyStrokePoints } from '../utils/canvasEngine';
+import { renderStroke, simplifyStrokePoints } from '../utils/canvasEngine';
 import {
   decryptBinaryBuffer,
   decryptNoteSecret,
@@ -494,3 +494,75 @@ describe('ObjectUrlPool — safe LRU eviction for Blob Object URLs', () => {
     expect(pool.size).toBe(0);
   });
 });
+
+describe('CanvasEngine — mobile draw-call batching', () => {
+  it('renders uniform-pressure touch ballpoint stroke in 1 single stroke() call and batches fountain pen', () => {
+    let strokeCalls = 0;
+    const mockCtx = {
+      save: () => undefined,
+      restore: () => undefined,
+      beginPath: () => undefined,
+      moveTo: () => undefined,
+      lineTo: () => undefined,
+      quadraticCurveTo: () => undefined,
+      stroke: () => {
+        strokeCalls += 1;
+      },
+      arc: () => undefined,
+      fill: () => undefined,
+      lineJoin: 'round',
+      lineCap: 'round',
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      strokeStyle: '#000',
+      fillStyle: '#000',
+      lineWidth: 2,
+    } as unknown as CanvasRenderingContext2D;
+
+    const touchPoints: Array<[number, number, number]> = Array.from({ length: 120 }, (_, i) => [
+      i * 2,
+      Math.sin(i * 0.1) * 10 + 50,
+      0.52,
+    ]);
+
+    renderStroke(
+      mockCtx,
+      {
+        id: 'touch-bp',
+        tool: 'ballpoint',
+        color: '#1E4E8C',
+        width: 2.5,
+        opacity: 1,
+        points: touchPoints,
+        createdAt: Date.now(),
+      },
+      { isDark: false }
+    );
+    expect(strokeCalls).toBe(1);
+
+    // Fountain pen with smooth pressure should batch segments instead of 119 separate strokes
+    strokeCalls = 0;
+    const fountainPoints: Array<[number, number, number]> = Array.from({ length: 120 }, (_, i) => [
+      i * 2,
+      50,
+      0.4 + (i / 120) * 0.4,
+    ]);
+    renderStroke(
+      mockCtx,
+      {
+        id: 'fountain-1',
+        tool: 'fountain',
+        color: '#1E4E8C',
+        width: 3,
+        opacity: 1,
+        points: fountainPoints,
+        timestamps: Array.from({ length: 120 }, (_, i) => 1000 + i * 16),
+        createdAt: Date.now(),
+      },
+      { isDark: false }
+    );
+    expect(strokeCalls).toBeGreaterThan(0);
+    expect(strokeCalls).toBeLessThan(25);
+  });
+});
+
